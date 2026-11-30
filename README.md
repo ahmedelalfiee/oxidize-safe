@@ -1,5 +1,7 @@
 # oxidize-safe
 
+[![PyPI](https://img.shields.io/pypi/v/oxidize-safe)](https://pypi.org/project/oxidize-safe/) [![CI](https://github.com/ahmedelalfiee/oxidize-safe/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedelalfiee/oxidize-safe/actions/workflows/ci.yml)
+
 **Move a slow Python function to Rust, and prove it still behaves the same, including on the inputs your real traffic never sends.**
 
 Coding agents can now port a Python function to Rust in minutes. The usual way to
@@ -227,6 +229,9 @@ working code.
 ## Quick start
 
 ```bash
+pip install oxidize-safe
+
+# or, to run the demos and tests from a clone:
 pip install -e '.[dev]'
 
 # build the demo port (needs a Rust toolchain)
