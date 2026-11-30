@@ -105,6 +105,7 @@ class Report:
     exception_pairs: Counter = field(default_factory=Counter)  # (python, candidate) -> n
     minimal: dict = field(default_factory=dict)  # tag -> Mismatch, shrunk by Hypothesis
     alone: set = field(default_factory=set)  # tags that fail with no other pitfall present
+    not_cause: set = field(default_factory=set)  # tags whose example fails without them too
     seconds: float = 0.0
 
     @property
@@ -211,6 +212,16 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
             if want_only or tags - pitfalls.IMPLIES.get(tag, set()) == {tag}:
                 report.alone.add(tag)
             break
+    # A string pitfall is only a cause if removing its characters makes the
+    # example pass. ('Y\u200d' failing because of the 'Y' is not a non-ASCII bug.)
+    for tag, m in out.items():
+        strip = pitfalls.STRIP.get(tag)
+        if strip is None:
+            continue
+        stripped = tuple(strip(a) if isinstance(a, str) else a for a in m.args)
+        if stripped != m.args and failing(stripped):
+            report.alone.discard(tag)
+            report.not_cause.add(tag)
     # If plain non-ASCII text already fails, a failure on emoji or on the Unicode
     # sample is the same cause, not a second one.
     for tag, implied in pitfalls.IMPLIES.items():
@@ -300,7 +311,9 @@ def render(report: Report) -> str:
         def order(kv):
             return (shrunk and kv[0] not in report.alone, -len(kv[1]))
         for tag, items in sorted(groups.items(), key=order):
-            if shrunk and tag not in report.alone and tag in report.minimal:
+            if tag in report.not_cause:
+                why = "not the cause: its example still fails without these characters"
+            elif shrunk and tag not in report.alone and tag in report.minimal:
                 implied = pitfalls.IMPLIES.get(tag, set())
                 others = [t for t in report.minimal[tag].tags if t != tag and t not in implied]
                 if implied & report.alone:
@@ -315,6 +328,8 @@ def render(report: Report) -> str:
             lines.append(f"    {tag:<17} {len(items):>4}   {why}")
         examples = {t: ms[0] for t, ms in smallest_examples(report).items()}
         examples.update(report.minimal)
+        for t in report.not_cause:
+            examples.pop(t, None)
         label = "simplest failing input per pitfall (shrunk)" if report.minimal else "smallest failing example per pitfall"
         lines += ["", f"  {label}:"]
         for tag, m in sorted(examples.items()):
@@ -329,8 +344,19 @@ def file_hash(target: str) -> str:
     module_name, _ = split_target(target)
     import importlib
 
-    path = Path(importlib.import_module(module_name).__file__)
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    module = importlib.import_module(module_name)
+    path = Path(module.__file__)
+    if not hasattr(module, "__path__"):
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+    # A package. maturin installs the port as a folder whose __init__.py never
+    # changes; the compiled library next to it does. Hash every file in it.
+    digest = hashlib.sha256()
+    root = path.parent
+    for f in sorted(root.rglob("*")):
+        if f.is_file() and "__pycache__" not in f.parts and f.suffix != ".pyc":
+            digest.update(f.relative_to(root).as_posix().encode() + b"\0")
+            digest.update(hashlib.sha256(f.read_bytes()).digest())
+    return digest.hexdigest()
 
 
 def write_lock(report: Report, path: Path = LOCK_PATH) -> None:

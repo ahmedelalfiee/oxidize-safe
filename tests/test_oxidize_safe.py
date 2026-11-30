@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+
 HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 
@@ -199,6 +200,27 @@ def test_init_scaffolds_a_crate(tmp_path, capsys, monkeypatch):
 def test_init_needs_type_hints(tmp_path):
     with pytest.raises(TypeError, match="needs type hints"):
         main(["--path", str(HERE), "init", "fixtures:untyped", "--out", str(tmp_path / "x")])
+
+
+def test_lock_sees_a_rebuilt_package(tmp_path, monkeypatch):
+    # maturin installs a port as a package: an unchanging __init__.py next to
+    # the compiled library. A rebuild must invalidate the lock.
+    pkg = tmp_path / "fakeport"
+    pkg.mkdir()
+    (pkg / "__init__.py").write_text("from .impl import f\n")
+    (pkg / "impl.py").write_text("def f(x: int) -> int:\n    return x\n")
+    (tmp_path / "orig.py").write_text("def f(x: int) -> int:\n    return x\n")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    lock = tmp_path / "lock.json"
+    report = run_check("orig:f", "fakeport:f", None, examples=50)
+    assert report.passed
+    write_lock(report, lock)
+    import orig
+    assert swap(orig.f, "fakeport:f", lock_path=lock) is not orig.f
+
+    (pkg / "impl.py").write_text("def f(x: int) -> int:\n    return x + 1\n")  # "rebuild"
+    with pytest.warns(UserWarning):
+        assert swap(orig.f, "fakeport:f", lock_path=lock) is orig.f
 
 
 # --- record ------------------------------------------------------------------

@@ -1,6 +1,6 @@
 """oxidize-safe: move a slow Python function to Rust, and prove it still behaves the same."""
 
-__version__ = "0.3.1"
+__version__ = "0.3.2"
 
 from .swap import swap  # noqa: E402
 

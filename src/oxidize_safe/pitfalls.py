@@ -115,6 +115,16 @@ IMPLIES = {
 }
 
 
+# How to remove what triggers a string pitfall, to test whether it's really the
+# cause: if the input still fails without those characters, it isn't.
+STRIP = {
+    "non-ascii": lambda s: "".join(c for c in s if c.isascii()),
+    "astral-char": lambda s: "".join(c for c in s if ord(c) <= 0xFFFF),
+    "unicode-tables": lambda s: "".join(c for c in s if c not in _TABLE_SET),
+    "py-whitespace": lambda s: "".join(c for c in s if c not in PY_ONLY_WHITESPACE),
+}
+
+
 def result_tags(result) -> set[str]:
     """Pitfall tags triggered by an ("ok", value) result."""
     kind, value = result

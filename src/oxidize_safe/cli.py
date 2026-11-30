@@ -104,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
                 "examples": {
                     tag: {"args": repr(m.args), "python": _show(m.expected), "candidate": _show(m.got),
                           "fails_alone": tag in report.alone or not report.minimal,
+                          "is_cause": tag not in report.not_cause,
                           "tags": m.tags, "why": explain(tag)}
                     for tag, m in _examples(report).items()
                 },

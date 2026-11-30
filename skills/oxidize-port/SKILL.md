@@ -65,7 +65,7 @@ Exit code 0 is PASS, 1 is FAIL. Without recorded cases, leave out `--cases`.
 
 **5. Read the report, fix one cause, repeat.** `report.json` has
 `mismatches_by_tag` and, per tag, the simplest failing input (`args`,
-`python`, `candidate`), its `tags`, `fails_alone` and the reason (`why`).
+`python`, `candidate`), its `tags`, `fails_alone`, `is_cause` and the reason (`why`). Ignore tags with `is_cause: false`: the example fails without them too.
 
 - Fix tags with `fails_alone: true` first. A tag with `fails_alone: false` only
   fails together with another pitfall (its `tags` say which); it usually

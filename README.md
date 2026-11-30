@@ -48,7 +48,7 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases case
     long-sequence       56   Library heuristics often switch on at a size threshold
                              (difflib's autojunk starts at 200).
     unicode-tables      13   same cause as non-ascii: fix that first
-    py-whitespace        7   only fails together with non-ascii: fix that first
+    py-whitespace        7   not the cause: its example still fails without these characters
     astral-char          2   same cause as non-ascii: fix that first
 
   simplest failing input per pitfall (shrunk):
@@ -220,9 +220,12 @@ working code.
    shows one cause. `--no-shrink` skips this.
 6. If a pitfall only fails when another one is also present (zero *and* a huge
    int, say), the report says "only fails together with ...: fix that first", so
-   one cause isn't blamed on three tags. Mismatches with no known pitfall are
+   one cause isn't blamed on three tags. A Unicode or whitespace tag whose
+   example still fails with those characters removed is marked "not the cause". Mismatches with no known pitfall are
    reported as `untagged` (the logic itself differs) and shrunk the same way.
-7. Generation is deterministic, so the same port always gets the same report.
+7. Generation is deterministic, so the same port always gets the same report
+   with the same Hypothesis version. (A newer Hypothesis can shift the exact
+   counts; the outputs in this README came from Hypothesis 6.170.26.)
 
 ## Pitfalls it targets today
 
