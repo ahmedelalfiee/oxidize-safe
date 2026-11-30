@@ -33,12 +33,14 @@ LONG = st.integers(min_value=200, max_value=600).flatmap(
 TEXT = st.one_of(ASCII, UNICODE, LONG, st.just(""))
 INTS = st.one_of(
     st.integers(min_value=-1000, max_value=1000),
+    st.sampled_from([0, 1, -1, 2**63 - 1, -(2**63)]),
     st.integers(min_value=2**63 - 5, max_value=2**64 + 5),
     st.integers(max_value=-(2**63) + 5, min_value=-(2**64) - 5),
     st.integers(),
 )
 FLOATS = st.one_of(
     st.floats(allow_nan=False, allow_infinity=False, width=64),
+    st.integers(min_value=-1000, max_value=1000).map(lambda n: n + 0.5),  # exact halves
     st.sampled_from([float("nan"), float("inf"), float("-inf"), -0.0, 0.0, 1e308, 5e-324]),
 )
 

@@ -24,7 +24,7 @@ def test_tags_find_nested_pitfalls():
 
 
 def test_plain_ascii_has_no_tags():
-    assert pitfalls.tags_for(("hello", 3, 1.5)) == set()
+    assert pitfalls.tags_for(("hello", 3, 1.25)) == set()
 
 
 def test_bool_is_not_treated_as_big_int():
@@ -37,7 +37,8 @@ def test_same_is_strict_about_types_and_nan():
     assert same(("ok", float("nan")), ("ok", float("nan")))
     assert not same(("ok", 1), ("ok", 1.0))
     assert not same(("ok", 0.0), ("ok", -0.0))
-    assert same(("raise", "ValueError"), ("raise", "OverflowError"))
+    assert same(("raise", "ValueError"), ("raise", "ValueError"))
+    assert not same(("raise", "ZeroDivisionError"), ("raise", "PanicException"))
     assert not same(("ok", 1), ("raise", "ValueError"))
 
 
@@ -85,6 +86,39 @@ def test_recorded_cases_alone_miss_the_bug(tmp_path):
     report = run_check("fixtures:ratio", "fixtures:ratio_bytes", cases, examples=200)
     assert report.recorded_failed == 0 and report.recorded_total == 3
     assert report.generated_failed > 0
+
+
+def test_truncating_division_is_caught_with_a_minimal_example():
+    report = run_check("fixtures:bucket", "fixtures:bucket_truncating", None, examples=300)
+    assert not report.passed
+    m = report.minimal["negative-int"]
+    assert m.tags == ["negative-int"]  # shrunk to an input with only this cause
+    assert max(abs(x) for x in m.args) <= 2  # e.g. (1, -2) or (-1, 2)
+
+
+def test_rust_panic_is_a_mismatch_not_a_crash():
+    report = run_check("fixtures:bucket", "fixtures:bucket_panics", None, examples=300)
+    assert not report.passed
+    assert report.minimal["zero"].got == ("raise", "PanicException")
+
+
+def test_round_half_to_even_is_caught():
+    report = run_check("fixtures:round_score", "fixtures:round_half_away", None, examples=300)
+    assert not report.passed
+    assert report.minimal["half-float"].args == (0.5,)
+
+
+def test_shrinking_can_be_turned_off():
+    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", None, examples=100, shrink=False)
+    assert not report.passed and report.minimal == {}
+
+
+def test_new_pitfall_tags():
+    assert "negative-int" in pitfalls.tags_for((-3,))
+    assert "zero" in pitfalls.tags_for((0,))
+    assert "half-float" in pitfalls.tags_for((2.5,))
+    assert "half-float" not in pitfalls.tags_for((2.0,))
+    assert "float-beyond-i64" in pitfalls.tags_for((1e19,))
 
 
 # --- record ------------------------------------------------------------------
@@ -145,7 +179,20 @@ def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
 def test_rust_demo_if_built():
     demo = HERE.parent / "examples" / "difflib_ratio"
     sys.path.insert(0, str(demo))
+    sys.modules.pop("original", None)  # the numeric demo also has an `original` module
     pytest.importorskip("difflib_rs")
     assert run_check("original:ratio", "difflib_rs:ratio", None, examples=300).passed
     naive = run_check("original:ratio", "difflib_rs:ratio_naive", None, examples=300)
     assert {"non-ascii", "long-sequence"} <= set(naive.by_tag())
+
+
+def test_numeric_rust_demo_if_built():
+    demo = HERE.parent / "examples" / "numeric"
+    sys.path.insert(0, str(demo))
+    sys.modules.pop("original", None)  # the difflib demo also has an `original` module
+    pytest.importorskip("numeric_rs")
+    assert run_check("original:time_bucket", "numeric_rs:time_bucket", None, examples=300).passed
+    assert run_check("original:round_score", "numeric_rs:round_score", None, examples=300).passed
+    for bad in ("time_bucket_naive", "time_bucket_euclid"):
+        assert not run_check("original:time_bucket", f"numeric_rs:{bad}", None, examples=300).passed
+    assert not run_check("original:round_score", "numeric_rs:round_score_naive", None, examples=300).passed

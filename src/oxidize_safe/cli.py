@@ -38,6 +38,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--examples", type=int, default=500)
     c.add_argument("--json", type=Path, help="also write the full report as JSON")
     c.add_argument("--no-lock", action="store_true", help="don't update .oxidize-safe/lock.json")
+    c.add_argument("--no-shrink", action="store_true", help="skip shrinking failures to the simplest input")
 
     b = sub.add_parser("bench", help="time both versions on recorded inputs")
     b.add_argument("original")
@@ -54,7 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "check":
-        report = run_check(args.original, args.candidate, args.cases, args.examples)
+        report = run_check(args.original, args.candidate, args.cases, args.examples, shrink=not args.no_shrink)
         print(render(report))
         if args.json:
             args.json.write_text(json.dumps({

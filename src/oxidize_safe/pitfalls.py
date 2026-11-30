@@ -36,6 +36,26 @@ PITFALLS: dict[str, tuple[Callable[[Any], bool], str]] = {
         lambda v: isinstance(v, int) and not isinstance(v, bool) and not (I64_MIN <= v <= I64_MAX),
         "Python ints never overflow; Rust i64/u64 wrap, panic or fail to convert.",
     ),
+    "negative-int": (
+        lambda v: isinstance(v, int) and not isinstance(v, bool) and v < 0,
+        "Python // and % round toward negative infinity; Rust / and % truncate toward "
+        "zero (-7 // 2 is -4 in Python, -7 / 2 is -3 in Rust).",
+    ),
+    "zero": (
+        lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0,
+        "Zero as a divisor raises ZeroDivisionError in Python; in Rust integer division "
+        "by zero panics.",
+    ),
+    "half-float": (
+        lambda v: isinstance(v, float) and math.isfinite(v) and v != int(v) and (v * 2).is_integer(),
+        "Python round() rounds halves to even (2.5 -> 2); Rust f64::round rounds them "
+        "away from zero (2.5 -> 3).",
+    ),
+    "float-beyond-i64": (
+        lambda v: isinstance(v, float) and math.isfinite(v) and abs(v) >= 2.0**63,
+        "Casting a float this large to a Rust integer (`as i64`) silently saturates at "
+        "i64::MAX; Python's int() and round() return the exact value.",
+    ),
     "float-special": (
         lambda v: isinstance(v, float) and (math.isnan(v) or math.isinf(v) or (v == 0.0 and math.copysign(1, v) < 0)),
         "NaN, infinities and -0.0 compare and format differently than people expect.",

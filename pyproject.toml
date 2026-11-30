@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oxidize-safe"
-version = "0.1.0"
+version = "0.2.0"
 description = "Move a slow Python function to Rust, and prove it still behaves the same, including on the edge cases a recorded run never hits."
 readme = "README.md"
 requires-python = ">=3.10"

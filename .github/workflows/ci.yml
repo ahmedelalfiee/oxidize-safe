@@ -19,7 +19,7 @@ jobs:
       - run: pytest -q
 
   rust-demo:
-    # Build the difflib demo, then gate on it: the faithful port must pass,
+    # Build both demos, then gate on them: the faithful port must pass,
     # the naive port must be caught.
     runs-on: ubuntu-latest
     steps:
@@ -38,4 +38,17 @@ jobs:
       - name: naive port is caught
         working-directory: examples/difflib_ratio
         run: "! ../../.venv/bin/oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases cases.jsonl --no-lock"
+      - name: build the numeric ports
+        working-directory: examples/numeric
+        run: ../../.venv/bin/maturin develop --release
+      - name: faithful numeric ports pass, naive ones are caught
+        working-directory: examples/numeric
+        run: |
+          set -e
+          os=../../.venv/bin/oxidize-safe
+          $os --path . check original:time_bucket numeric_rs:time_bucket --cases bucket_cases.jsonl --no-lock
+          $os --path . check original:round_score numeric_rs:round_score --cases round_cases.jsonl --no-lock
+          ! $os --path . check original:time_bucket numeric_rs:time_bucket_naive --cases bucket_cases.jsonl --no-lock
+          ! $os --path . check original:time_bucket numeric_rs:time_bucket_euclid --cases bucket_cases.jsonl --no-lock
+          ! $os --path . check original:round_score numeric_rs:round_score_naive --cases round_cases.jsonl --no-lock
       - run: .venv/bin/pytest -q

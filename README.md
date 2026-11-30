@@ -47,11 +47,13 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases case
                             (difflib's autojunk starts at 200).
     astral-char         3   Characters outside the BMP are 4 UTF-8 bytes and 1 Python char.
 
-  smallest failing example per pitfall:
-    [non-ascii] args=('Tüjt', 'ylß')
-      python -> 0.0   rust -> 0.2222222222222222
-    [long-sequence] args=('d', 'ce éécabe eceaccé édbeddaédbéédé... (250 chars)
-      python -> 0.0   rust -> 0.007220216606498195
+  simplest failing input per pitfall (shrunk):
+    [astral-char] args=('0', '0🏽')
+      python -> 0.6666666666666666   rust -> 0.3333333333333333
+    [long-sequence] args=('0a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... (210 chars)
+      python -> 0.0   rust -> 0.009900990099009901
+    [non-ascii] args=('0', '0ß')
+      python -> 0.6666666666666666   rust -> 0.5
 
   verdict: FAIL, keep the Python version
 ```
@@ -59,9 +61,9 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases case
 **Every one of the 1,798 recorded cases matched.** A replay-only check would have
 shipped this port. The generated cases found two real bugs, and the report names both:
 
-1. **Bytes vs characters.** `'ü'` is one Python character but two UTF-8 bytes, so
-   the byte-based port matches half of it and reports similarity where Python
-   finds none.
+1. **Bytes vs characters.** `'ß'` is one Python character but two UTF-8 bytes, so
+   `('0', '0ß')` is "1 of 3 characters differ" to Python and "2 of 4 bytes" to
+   the port.
 2. **A heuristic that only exists past 200 items.** For sequences of 200+, difflib
    treats very common elements as junk. Your recordings were all short commands,
    so they never triggered it.
@@ -90,6 +92,50 @@ And it's worth it:
 Same result in every case. Measured on one Linux machine, best of 3; rerun with
 `oxidize-safe bench` and `python examples/difflib_ratio/bench_long.py`.
 
+## Second demo: integer division and rounding
+
+`examples/numeric` ports two one-liners that look too simple to get wrong:
+
+```python
+def time_bucket(seconds: int, width: int) -> int:
+    return seconds // width * width
+
+def round_score(score: float) -> int:
+    return round(score)
+```
+
+Every recorded case (5,000 real timestamps) matches for every port. The generated
+cases don't:
+
+```
+$ oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket_naive --cases bucket_cases.jsonl
+
+  recorded cases    5000/5000  match
+  generated cases    125/500   match
+  note: 41 mismatches raised a different exception type (PanicException means the Rust code panicked)
+
+  simplest failing input per pitfall (shrunk):
+    [int-beyond-i64] args=(1, 9223372036854775808)
+      python -> 0   rust -> raises OverflowError
+    [negative-int] args=(1, -2)
+      python -> 2   rust -> 0
+    [zero] args=(0, 0)
+      python -> raises ZeroDivisionError   rust -> raises PanicException
+
+  verdict: FAIL, keep the Python version
+```
+
+| Port | What it does | Result |
+|---|---|---|
+| `time_bucket_naive` | `seconds / width * width` on `i64` | FAIL: truncates, panics on 0, can't take big ints |
+| `time_bucket_euclid` | `div_euclid`, the usual "fix" | FAIL: still wrong when the divisor is negative (`1 // -2` is `-1`, `1.div_euclid(-2)` is `0`) |
+| `time_bucket` | floor division, `ZeroDivisionError`, Python fallback past `i64` | PASS |
+| `round_score_naive` | `score.round() as i64` | FAIL: `0.5` gives 1 (Python gives 0), NaN gives 0 instead of raising, `1e19` saturates |
+| `round_score` | `round_ties_even`, Python's errors, Python fallback past `i64` | PASS |
+
+This demo is about correctness, not speed: on functions this small the cost of
+crossing from Python to Rust dominates (about 1.3x). Port hot loops, not one-liners.
+
 ## Using the Rust version safely
 
 ```python
@@ -116,10 +162,15 @@ working code.
      characters, 200–600-character strings over small alphabets, integers just
      past i64/u64, NaN/±inf/-0.0, and empty values.
 3. Comparison is strict: same type, same value, NaN equals NaN, `0.0` is not `-0.0`,
-   and "both raised" counts as a match (different exception types are reported).
+   and both sides must raise the *same* exception type. A Rust panic arrives as
+   `PanicException` and counts as a mismatch, not a crash; its backtrace is kept
+   out of your terminal.
 4. Every mismatch is tagged with the pitfalls its inputs trigger, so the report
-   says *why*, with the smallest failing example for each.
-5. Generation is deterministic, so the same port always gets the same report.
+   says *why*.
+5. For each pitfall, Hypothesis shrinks the failure to the simplest input that
+   still fails, preferring one that triggers only that pitfall, so each example
+   shows one cause. `--no-shrink` skips this.
+6. Generation is deterministic, so the same port always gets the same report.
 
 ## Pitfalls it targets today
 
@@ -130,6 +181,10 @@ working code.
 | `long-sequence` | Size-triggered behaviour in libraries (200+ items) |
 | `empty` | Empty strings and lists hit edge branches |
 | `int-beyond-i64` | Python ints never overflow; Rust integers wrap, panic or fail to convert |
+| `negative-int` | Python `//` and `%` floor; Rust `/` and `%` truncate, and `div_euclid` differs for negative divisors |
+| `zero` | Division by zero raises in Python and panics in Rust |
+| `half-float` | Python `round()` rounds halves to even; `f64::round` rounds away from zero |
+| `float-beyond-i64` | `as i64` silently saturates; Python returns the exact integer |
 | `float-special` | NaN, infinities and -0.0 |
 
 ## Quick start

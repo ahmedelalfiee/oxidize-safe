@@ -10,9 +10,13 @@ pitfall tag, so the report says *why* the port is wrong, not just that it is.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
+import os
+import sys
+import tempfile
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -27,19 +31,47 @@ from .target import resolve, split_target
 LOCK_PATH = Path(".oxidize-safe/lock.json")
 
 
+@contextlib.contextmanager
+def quiet_stderr():
+    """Silence the process-level stderr while ports run.
+
+    A Rust panic prints its message and backtrace straight to file descriptor 2,
+    bypassing Python. Thousands of generated cases would bury the report.
+    """
+    try:
+        sys.stderr.flush()
+        saved = os.dup(2)
+    except (OSError, ValueError):
+        yield
+        return
+    with tempfile.TemporaryFile() as sink:
+        os.dup2(sink.fileno(), 2)
+        try:
+            yield
+        finally:
+            sys.stderr.flush()
+            os.dup2(saved, 2)
+            os.close(saved)
+
+
 def outcome(func, args):
     try:
         return ("ok", func(*args))
-    except Exception as exc:  # noqa: BLE001 - we compare whatever happened
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as exc:  # noqa: BLE001 - PyO3 panics surface as BaseException
         return ("raise", type(exc).__name__)
 
 
 def same(a, b) -> bool:
-    """Strict equality: same kind of outcome, same type, same value (NaN == NaN)."""
+    """Strict equality: same outcome kind, same type, same value (NaN == NaN),
+    and the same exception type when both raise."""
     if a[0] != b[0]:
         return False
     if a[0] == "raise":
-        return True  # both raised; exception *types* are reported separately
+        # Callers catch specific types (`except ZeroDivisionError`), so the type
+        # must match. A Rust panic arrives as PanicException and never does.
+        return a[1] == b[1]
     x, y = a[1], b[1]
     if type(x) is not type(y):
         return False
@@ -70,6 +102,7 @@ class Report:
     tag_coverage: Counter = field(default_factory=Counter)
     mismatches: list[Mismatch] = field(default_factory=list)
     exception_type_diffs: int = 0
+    minimal: dict = field(default_factory=dict)  # tag -> Mismatch, shrunk by Hypothesis
     seconds: float = 0.0
 
     @property
@@ -85,7 +118,7 @@ class Report:
 
 
 def run_check(original_target: str, candidate_target: str, cases_path: Path | None,
-              examples: int = 500, seed: int = 0) -> Report:
+              examples: int = 500, seed: int = 0, shrink: bool = True) -> Report:
     original = resolve(original_target)
     candidate = resolve(candidate_target)
     report = Report(original_target, candidate_target)
@@ -105,10 +138,11 @@ def run_check(original_target: str, candidate_target: str, cases_path: Path | No
 
     # 1. Recorded cases
     if cases_path is not None:
-        for case in load_cases(cases_path):
-            report.recorded_total += 1
-            if not compare(tuple(case["args"]), "recorded"):
-                report.recorded_failed += 1
+        with quiet_stderr():
+            for case in load_cases(cases_path):
+                report.recorded_total += 1
+                if not compare(tuple(case["args"]), "recorded"):
+                    report.recorded_failed += 1
 
     # 2. Generated cases (deterministic with derandomize so reports are reproducible)
     strategy = strategies.for_function(original)
@@ -121,9 +155,43 @@ def run_check(original_target: str, candidate_target: str, cases_path: Path | No
         if not compare(args, "generated"):
             report.generated_failed += 1
 
-    generated()
+    with quiet_stderr():
+        generated()
+        if shrink and report.mismatches:
+            report.minimal = shrink_by_tag(original, candidate, strategy, report)
     report.seconds = time.perf_counter() - started
     return report
+
+
+def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
+    """For each pitfall that caused a mismatch, ask Hypothesis for the simplest
+    input that still fails. Prefer inputs that trigger *only* that pitfall, so
+    each example shows one cause instead of three tangled together."""
+    from hypothesis import find
+    from hypothesis.errors import NoSuchExample
+
+    def failing(args):
+        return not same(outcome(original, args), outcome(candidate, args))
+
+    out = {}
+    for tag in report.by_tag():
+        if tag == "untagged":
+            continue
+        for want_only in (True, False):
+            def cond(args, tag=tag, want_only=want_only):
+                tags = pitfalls.tags_for(args)
+                ok = tags == {tag} if want_only else tag in tags
+                return ok and failing(args)
+            try:
+                args = find(strategy, cond, settings=settings(
+                    max_examples=2000, database=None, derandomize=True, deadline=None,
+                    suppress_health_check=list(HealthCheck)))
+            except NoSuchExample:
+                continue
+            out[tag] = Mismatch("shrunk", args, outcome(original, args), outcome(candidate, args),
+                                sorted(pitfalls.tags_for(args)))
+            break
+    return out
 
 
 def smallest_examples(report: Report, per_tag: int = 1) -> dict[str, list[Mismatch]]:
@@ -131,6 +199,11 @@ def smallest_examples(report: Report, per_tag: int = 1) -> dict[str, list[Mismat
     for tag, items in report.by_tag().items():
         out[tag] = sorted(items, key=lambda m: len(repr(m.args)))[:per_tag]
     return out
+
+
+def _show(result) -> str:
+    kind, value = result
+    return f"raises {value}" if kind == "raise" else _short(value)
 
 
 def _short(value, width=70) -> str:
@@ -149,16 +222,19 @@ def render(report: Report) -> str:
         cov = ", ".join(f"{t} {n}" for t, n in sorted(report.tag_coverage.items()))
         lines.append(f"  pitfalls covered {cov}")
     if report.exception_type_diffs:
-        lines.append(f"  note: {report.exception_type_diffs} cases raised different exception types")
+        lines.append(f"  note: {report.exception_type_diffs} mismatches raised a different exception type "
+                     "(PanicException means the Rust code panicked)")
     if report.mismatches:
         lines += ["", "  mismatches by pitfall:"]
         groups = report.by_tag()
         for tag, items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
             lines.append(f"    {tag:<16} {len(items):>4}   {pitfalls.explain(tag)}")
-        lines += ["", "  smallest failing example per pitfall:"]
-        for tag, (m,) in sorted(smallest_examples(report).items()):
+        examples = report.minimal or {t: ms[0] for t, ms in smallest_examples(report).items()}
+        label = "simplest failing input per pitfall (shrunk)" if report.minimal else "smallest failing example per pitfall"
+        lines += ["", f"  {label}:"]
+        for tag, m in sorted(examples.items()):
             lines.append(f"    [{tag}] args={_short(m.args)}")
-            lines.append(f"      python -> {_short(m.expected[1])}   rust -> {_short(m.got[1])}")
+            lines.append(f"      python -> {_show(m.expected)}   rust -> {_show(m.got)}")
     lines += ["", f"  verdict: {'PASS, safe to switch on' if report.passed else 'FAIL, keep the Python version'}"
               f"   ({report.seconds:.1f}s)"]
     return "\n".join(lines)

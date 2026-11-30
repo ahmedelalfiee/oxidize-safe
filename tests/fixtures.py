@@ -37,3 +37,38 @@ def add_i64(a: int, b: int) -> int:
 
 def untyped(a, b):
     return a
+
+
+def bucket(seconds: int, width: int) -> int:
+    return seconds // width * width
+
+
+def bucket_truncating(seconds: int, width: int) -> int:
+    """Rust's `/` truncates toward zero."""
+    if width == 0:
+        raise ZeroDivisionError
+    q = abs(seconds) // abs(width)
+    q = q if (seconds < 0) == (width < 0) else -q
+    return q * width
+
+
+class PanicException(BaseException):
+    """What a Rust panic looks like from Python (pyo3_runtime.PanicException)."""
+
+
+def bucket_panics(seconds: int, width: int) -> int:
+    if width == 0:
+        raise PanicException("attempt to divide by zero")
+    return seconds // width * width
+
+
+def round_score(score: float) -> int:
+    return round(score)
+
+
+def round_half_away(score: float) -> int:
+    """Rust's f64::round: halves away from zero."""
+    import math
+    if math.isnan(score) or math.isinf(score):
+        return round(score)  # keep the error behaviour; isolate the halves bug
+    return int(math.floor(abs(score) + 0.5)) * (1 if score >= 0 else -1)
