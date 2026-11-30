@@ -14,6 +14,8 @@ generated edge cases aimed at exactly those differences**, tells you *which*
 difference broke it, and only lets your app use the Rust version once it passes.
 You keep your Python app. Only the hot function moves.
 
+![oxidize-safe catching a Rust port that passes every recorded case](docs/demo.gif)
+
 ## The demo: a port that passes every recorded case and is still wrong
 
 The target is `difflib.SequenceMatcher(None, a, b).ratio()`: pure Python, used
