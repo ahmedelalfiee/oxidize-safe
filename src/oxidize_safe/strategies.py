@@ -13,6 +13,8 @@ import typing
 
 from hypothesis import strategies as st
 
+from .pitfalls import PY_ONLY_WHITESPACE, UNICODE_TABLE_DIFFS
+
 ASCII = st.text(alphabet=st.characters(min_codepoint=32, max_codepoint=126), max_size=40)
 UNICODE = st.text(
     alphabet=st.one_of(
@@ -20,6 +22,8 @@ UNICODE = st.text(
         st.sampled_from("日本語中文한국어"),  # CJK
         st.sampled_from("😀🚀🦀👍🏽"),  # astral-plane emoji
         st.sampled_from("́‍"),  # combining accent, zero-width joiner
+        st.sampled_from(PY_ONLY_WHITESPACE + " \t\n"),  # whitespace only Python splits on
+        st.sampled_from(UNICODE_TABLE_DIFFS),  # where Rust's and Python's Unicode tables disagree
         st.characters(min_codepoint=32, max_codepoint=126),
     ),
     max_size=40,
@@ -69,6 +73,27 @@ def for_annotation(ann) -> st.SearchStrategy:
         f"oxidize-safe can't generate values for {ann!r} yet. "
         "Supported: str, int, float, bool, bytes, list[...], tuple[...], Optional[...]."
     )
+
+
+def sample_inputs(func, n: int = 1000) -> list[tuple]:
+    """n deterministic generated argument tuples for `func` (used by bench when
+    there are no recorded calls). Inputs on which `func` raises are dropped."""
+    from hypothesis import HealthCheck, given, settings
+
+    out: list[tuple] = []
+
+    @settings(max_examples=n, database=None, derandomize=True, deadline=None,
+              suppress_health_check=list(HealthCheck))
+    @given(for_function(func))
+    def collect(args):
+        try:
+            func(*args)
+        except Exception:
+            return
+        out.append(args)
+
+    collect()
+    return out
 
 
 def for_function(func) -> st.SearchStrategy:

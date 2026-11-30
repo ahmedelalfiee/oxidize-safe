@@ -32,8 +32,8 @@ invocation that exercises the function):
 oxidize-safe --path . record mod:func --run workload.py --out cases.jsonl
 ```
 
-No workload is fine; generated cases still run. Never write cases by hand to
-make a port pass.
+No workload is fine; generated cases still run, and you drop `--cases` from
+the commands below. Never write cases by hand to make a port pass.
 
 **2. Scaffold:**
 
@@ -61,7 +61,7 @@ and argument order.
 oxidize-safe --path . check mod:func func_rs:func --cases cases.jsonl --json report.json
 ```
 
-Exit code 0 is PASS, 1 is FAIL.
+Exit code 0 is PASS, 1 is FAIL. Without recorded cases, leave out `--cases`.
 
 **5. Read the report, fix one cause, repeat.** `report.json` has
 `mismatches_by_tag` and, per tag, the simplest failing input (`args`,
@@ -83,6 +83,8 @@ Then fix in this order, rebuilding and re-checking after each:
 | `negative-int` | floor division and modulo (`div_euclid` is wrong for negative divisors); Python negative slice bounds count from the end |
 | `zero` | raise `PyZeroDivisionError` |
 | `non-ascii`, `astral-char` | work on `chars()`, not bytes; count and slice by chars |
+| `unicode-tables` | Rust's `char` methods are not Python's str methods (10,000+ characters differ for `is_alphanumeric` vs `isalnum`, dozens for case mapping). Keep ASCII in Rust; for non-ASCII, call the Python str method (cache per character where you can) |
+| `py-whitespace` | `str.split()`/`isspace()` include `\x1c`-`\x1f`: `c.is_whitespace() \|\| ('\x1c'..='\x1f').contains(&c)` |
 | `half-float` | `f64::round_ties_even` |
 | `float-special`, `float-beyond-i64` | NaN raises `ValueError`, inf raises `OverflowError`, never `as i64` without a range check |
 | `long-sequence` | look for a size-triggered rule in what the Python calls (difflib autojunk at 200) |
@@ -90,18 +92,36 @@ Then fix in this order, rebuilding and re-checking after each:
 
 Stop after 8 rounds without a pass and report what still fails and why.
 
-**6. When it passes,** run it once more with `--examples 2000`, then measure:
+**6. When it passes,** run it once more with `--examples 2000 --seed 1` (a
+different seed explores different cases), then measure:
 
 ```bash
 oxidize-safe --path . bench mod:func func_rs:func --cases cases.jsonl
 ```
 
-**7. Wire it in** with the lock, so a rebuilt or failing port never goes live:
+Without recorded cases, `bench` times generated inputs. Those are deliberately
+awkward, so the number is only a rough guide: say so, and suggest timing a
+real workload before deciding. Writing a workload script purely for timing
+is fine; recording it for `check` is fine too, since those cases come from
+running the original.
+
+If the port relies on a Unicode table, float formatting or anything else the
+generator only samples, probe it directly (for a per-character function, try
+every code point against Python) and report what you checked.
+
+**7. Wire it in**, but only if the speed-up is worth it (2x or more on a real
+workload); otherwise ask the user first. Use the lock, so a rebuilt or failing
+port never goes live:
 
 ```python
 from oxidize_safe import swap
 func = swap(func, "func_rs:func")
+# the lock is read from ./.oxidize-safe/lock.json; pass lock_path=... if the
+# code doesn't run from the directory where you ran `check`
 ```
+
+`check` also creates `.hypothesis/`; add it to `.gitignore`. Commit
+`.oxidize-safe/lock.json` if the port is committed.
 
 ## Rules
 
@@ -110,14 +130,14 @@ func = swap(func, "func_rs:func")
 - Never lower `--examples`, use `--no-shrink`, or check with `--no-lock` for
   the final run, to hide a failure.
 - Never catch a panic and return the Python result.
-- Falling back to Python is allowed only for values Rust cannot represent
-  (ints past i64): either Python int arithmetic on those values (`PyAny::add`
-  and friends) or calling the original function for that input. State which in
-  the summary. Calling the original for ordinary inputs is not a port.
+- Falling back to Python is allowed for two things only, and must be stated in
+  the summary: values Rust cannot represent (ints past i64: Python int
+  arithmetic, or the original function for that input), and Python semantics
+  Rust has no equivalent for (Python's str methods on non-ASCII characters,
+  because Rust's Unicode tables differ). Calling the original function for
+  ordinary inputs is not a port.
 - PASS means no difference on the inputs tried, not a proof. The generator
-  uses a fixed set of awkward characters and numbers. If the port leans on a
-  Unicode table (`is_alphanumeric`, `to_lowercase`) or on float formatting,
-  say which inputs were not covered.
+  uses a sample of awkward characters and numbers. Say what it didn't cover.
 
 ## Report back
 

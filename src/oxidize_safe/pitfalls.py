@@ -12,12 +12,45 @@ from typing import Any, Callable
 
 I64_MIN, I64_MAX = -(2**63), 2**63 - 1
 
+# Whitespace to Python's str.split()/isspace()/strip() but not to Rust's
+# char::is_whitespace / split_whitespace.
+PY_ONLY_WHITESPACE = "\x1c\x1d\x1e\x1f"
+
+# Characters where Rust's char methods and Python's str methods disagree,
+# measured exhaustively for Rust 1.97 vs Python 3.13 (Unicode 15.1):
+# - is_alphanumeric vs isalnum: 10,549 code points, mostly combining marks that
+#   Unicode calls Alphabetic (Devanagari vowel signs: the 'ि' in 'हिन्दी').
+# - to_uppercase / to_lowercase vs upper()/lower(): 55 each, letters whose case
+#   mapping was added in Unicode 16 ('ƛ' uppercases to 'Ꟍ' in Rust only).
+# A sample, so the generator can hit them; the exact set depends on versions.
+UNICODE_TABLE_DIFFS = (
+    "\u093e\u093f\u0940\u0947\u094b"        # Devanagari vowel signs
+    "\u09be\u0bbe\u0d3e\u0e31\u0f71"        # Bengali, Tamil, Malayalam, Thai, Tibetan
+    "\u0345\u05b0\u0610\u0711\u102b\u1b00"  # Greek, Hebrew, Arabic, Syriac, Myanmar, Balinese marks
+    "\u24b6\u24d0\u2de0\ua674"               # circled letters, combining Cyrillic
+    "\u019b\u0264\u1c8a\ua7cd\ua7db"        # uppercase differs
+    "\u1c89\ua7cb\ua7cc\ua7dc"               # lowercase differs
+)
+_TABLE_SET = set(UNICODE_TABLE_DIFFS)
+
 # tag -> (predicate, one-line explanation)
 PITFALLS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "non-ascii": (
         lambda v: isinstance(v, str) and not v.isascii(),
         "Python strings are code points; Rust &str is UTF-8 bytes. Indexing or "
         "len() on bytes gives different answers.",
+    ),
+    "py-whitespace": (
+        lambda v: isinstance(v, str) and any(c in PY_ONLY_WHITESPACE for c in v),
+        "Python's str.split()/isspace()/strip() treat \\x1c-\\x1f as whitespace; Rust's "
+        "char::is_whitespace and split_whitespace don't.",
+    ),
+    "unicode-tables": (
+        lambda v: isinstance(v, str) and any(c in _TABLE_SET for c in v),
+        "Rust's char methods (is_alphanumeric, is_alphabetic, to_uppercase, to_lowercase) "
+        "use different definitions and a newer Unicode version than Python's str methods; "
+        "over 10,000 characters differ. For non-ASCII text, call Python's str method or a "
+        "table built from Python's unicodedata.",
     ),
     "astral-char": (
         lambda v: isinstance(v, str) and any(ord(c) > 0xFFFF for c in v),
@@ -71,6 +104,14 @@ RESULT_PITFALLS = {
         "Python's result is past i64 even though the inputs fit: a sum, product or shift "
         "overflowed in Rust. Accumulate in i128, or fall back to Python int arithmetic.",
     ),
+}
+
+
+# Tags that always come with another one: an emoji is always non-ASCII, so
+# "astral-char" failing with "non-ascii" present still counts as failing alone.
+IMPLIES = {
+    "astral-char": {"non-ascii"},
+    "unicode-tables": {"non-ascii"},
 }
 
 

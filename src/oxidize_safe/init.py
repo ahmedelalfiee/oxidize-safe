@@ -20,6 +20,9 @@ HINTS = {
         "Index and slice by chars (`s.chars()`), not bytes: Python counts code points.",
         "Python's str methods are Unicode-aware: 'ß'.upper() is 'SS', 'İ'.lower() is 2 chars,",
         "  isalnum()/isdigit() accept non-ASCII. Rust's is_ascii_* versions do not.",
+        "Rust's char tables are NOT Python's: is_alphanumeric differs from isalnum() on",
+        "  10,000+ characters, to_uppercase from upper() on dozens. For non-ASCII, call the",
+        "  Python str method. str.split() also splits on \\x1c-\\x1f; split_whitespace doesn't.",
     ],
     "int": [
         "Python ints are unbounded. Take `&Bound<PyAny>` and fall back to Python past i64,",

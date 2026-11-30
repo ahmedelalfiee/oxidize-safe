@@ -41,21 +41,22 @@ Then check the naive port:
 $ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases cases.jsonl
 
   recorded cases    1798/1798  match
-  generated cases    454/500   match
+  generated cases    435/500   match
 
   mismatches by pitfall:
-    non-ascii          46   Python strings are code points; Rust &str is UTF-8 bytes.
-    long-sequence      41   Library heuristics often switch on at a size threshold
-                            (difflib's autojunk starts at 200).
-    astral-char         3   Characters outside the BMP are 4 UTF-8 bytes and 1 Python char.
+    non-ascii           65   Python strings are code points; Rust &str is UTF-8 bytes.
+    long-sequence       56   Library heuristics often switch on at a size threshold
+                             (difflib's autojunk starts at 200).
+    unicode-tables      13   same cause as non-ascii: fix that first
+    py-whitespace        7   only fails together with non-ascii: fix that first
+    astral-char          2   same cause as non-ascii: fix that first
 
   simplest failing input per pitfall (shrunk):
-    [astral-char] args=('0', '0🏽')
-      python -> 0.6666666666666666   rust -> 0.3333333333333333
+    [non-ascii] args=('0', '0국')
+      python -> 0.6666666666666666   rust -> 0.4
     [long-sequence] args=('0a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... (210 chars)
       python -> 0.0   rust -> 0.009900990099009901
-    [non-ascii] args=('0', '0ß')
-      python -> 0.6666666666666666   rust -> 0.5
+    ...
 
   verdict: FAIL, keep the Python version
 ```
@@ -63,9 +64,9 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases case
 **Every one of the 1,798 recorded cases matched.** A replay-only check would have
 shipped this port. The generated cases found two real bugs, and the report names both:
 
-1. **Bytes vs characters.** `'ß'` is one Python character but two UTF-8 bytes, so
-   `('0', '0ß')` is "1 of 3 characters differ" to Python and "2 of 4 bytes" to
-   the port.
+1. **Bytes vs characters.** `'국'` is one Python character but three UTF-8 bytes, so
+   `('0', '0국')` is "1 of 3 characters differ" to Python and "3 of 5 bytes" to
+   the port. The other three tags are the same bug, and the report says so.
 2. **A heuristic that only exists past 200 items.** For sequences of 200+, difflib
    treats very common elements as junk. Your recordings were all short commands,
    so they never triggered it.
@@ -77,9 +78,9 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio --cases cases.json
 
   recorded cases    1798/1798  match
   generated cases   1000/1000  match
-  pitfalls covered astral-char 72, empty 416, long-sequence 408, non-ascii 549, plain 218
+  pitfalls covered astral-char 48, empty 388, long-sequence 476, non-ascii 612, plain 174, py-whitespace 60, unicode-tables 193
 
-  verdict: PASS, safe to switch on
+  verdict: PASS, no difference found
 ```
 
 And it's worth it:
@@ -113,8 +114,8 @@ cases don't:
 $ oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket_naive --cases bucket_cases.jsonl
 
   recorded cases    5000/5000  match
-  generated cases    125/500   match
-  exceptions differ: python ok / rust OverflowError x299, python ZeroDivisionError / rust PanicException x24, ...
+  generated cases    174/500   match
+  exceptions differ: python ok / rust OverflowError x232, python ZeroDivisionError / rust PanicException x29, ...
   (PanicException means the Rust code panicked: never panic, raise the Python exception)
 
   simplest failing input per pitfall (shrunk):
@@ -166,7 +167,15 @@ def slugify(title: str, max_len: int) -> str:
 |---|---|---|---|
 | 1 | split on `!is_alphanumeric()`, `max_len: usize`, byte slice | 231/500 | `('', -1)` raises OverflowError; `('00ß', 3)` panics mid-character |
 | 2 | Python slice semantics on chars, big ints clamp | 498/500 | `('_', 1)`: untagged, so the logic differs. `\w` includes `_` |
-| 3 | treat `_` as a word character | 2000/2000 | PASS, 3.8x faster |
+| 3 | treat `_` as a word character | 2000/2000 | PASS on the generator of the time |
+| 4 | Python's `lower()` and `isalnum()` for non-ASCII text, cached per character | 2000/2000 | PASS, and 0 differences over every Unicode code point |
+
+Round 3 passed, but a later blind test showed the port was still wrong: Rust's
+`char::is_alphanumeric` disagrees with Python's `str.isalnum()` on 10,549
+characters (the vowel signs in "हिन्दी" are letters to Rust and not to Python),
+because the two use different definitions and Unicode versions. The generator
+now includes those characters, round 3 fails, and round 4 is the fix. The final
+port is 7.1x faster than Python on ASCII titles and 2.4x on mixed scripts.
 
 Scaffold a port yourself with:
 
@@ -197,7 +206,8 @@ working code.
    * every recorded case, and
    * Hypothesis-generated cases built from the function's type hints, biased
      towards known Python/Rust differences: accented and CJK text, emoji, combining
-     characters, 200–600-character strings over small alphabets, integers just
+     characters, whitespace only Python splits on, characters where the two
+     languages' Unicode tables disagree, 200–600-character strings over small alphabets, integers just
      past i64/u64, NaN/±inf/-0.0, and empty values.
 3. Comparison is strict: same type, same value, NaN equals NaN, `0.0` is not `-0.0`,
    and both sides must raise the *same* exception type. A Rust panic arrives as
@@ -229,6 +239,8 @@ working code.
 | `float-beyond-i64` | `as i64` silently saturates; Python returns the exact integer |
 | `result-beyond-i64` | Inputs fit, but Python's result doesn't: a sum or product overflowed in Rust |
 | `float-special` | NaN, infinities and -0.0 |
+| `py-whitespace` | `str.split()` splits on `\x1c`-`\x1f`; Rust's `split_whitespace` doesn't |
+| `unicode-tables` | Rust's `is_alphanumeric`/`to_uppercase`/... use different definitions and a newer Unicode than Python's `isalnum()`/`upper()`/...: 10,000+ characters differ |
 
 ## Quick start
 
@@ -260,6 +272,8 @@ pytest -q
 * Recording stores calls whose arguments and results are JSON-serialisable.
 * Passing means "no difference found on these inputs", not a proof. The generated
   cases make the search much wider than recordings alone; they don't make it complete.
+  The awkward characters are a sample measured for Rust 1.97 vs Python 3.13; other
+  versions disagree on other characters. `--seed N` explores different cases.
 * This is not a whole-app migration tool. If you want to move an entire service to
   Rust, a record-and-replay tool like [rust-anything](https://github.com/erkamyaman/rust-anything)
   is built for that. oxidize-safe is for the common case where you're staying in

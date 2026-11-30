@@ -152,8 +152,11 @@ def run_check(original_target: str, candidate_target: str, cases_path: Path | No
     # 2. Generated cases (deterministic with derandomize so reports are reproducible)
     strategy = strategies.for_function(original)
 
-    @settings(max_examples=examples, database=None, derandomize=True, deadline=None,
+    from hypothesis import seed as hyp_seed
+
+    @settings(max_examples=examples, database=None, derandomize=not seed, deadline=None,
               suppress_health_check=list(HealthCheck))
+    @hyp_seed(seed)
     @given(strategy)
     def generated(args):
         report.generated_total += 1
@@ -189,7 +192,7 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
                 if tag == "untagged":
                     ok = not tags
                 else:
-                    ok = tags == {tag} if want_only else tag in tags
+                    ok = (tags - pitfalls.IMPLIES.get(tag, set()) == {tag}) if want_only else tag in tags
                 return ok and failing(args)
             try:
                 args = find(strategy, cond, settings=settings(
@@ -202,11 +205,17 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
                 # crash in their own shrink passes; keep the unshrunk example.
                 break
             args = _polish(args, cond)
+            tags = all_tags(args)
             out[tag] = Mismatch("shrunk", args, outcome(original, args), outcome(candidate, args),
-                                sorted(all_tags(args)))
-            if want_only:
+                                sorted(tags))
+            if want_only or tags - pitfalls.IMPLIES.get(tag, set()) == {tag}:
                 report.alone.add(tag)
             break
+    # If plain non-ASCII text already fails, a failure on emoji or on the Unicode
+    # sample is the same cause, not a second one.
+    for tag, implied in pitfalls.IMPLIES.items():
+        if tag in report.alone and implied & report.alone:
+            report.alone.discard(tag)
     return out
 
 
@@ -289,8 +298,15 @@ def render(report: Report) -> str:
             return (shrunk and kv[0] not in report.alone, -len(kv[1]))
         for tag, items in sorted(groups.items(), key=order):
             if shrunk and tag not in report.alone and tag in report.minimal:
-                others = [t for t in report.minimal[tag].tags if t != tag]
-                why = f"only fails together with {', '.join(others)}: fix that first"
+                implied = pitfalls.IMPLIES.get(tag, set())
+                others = [t for t in report.minimal[tag].tags if t != tag and t not in implied]
+                if implied & report.alone:
+                    others = sorted(implied & report.alone)
+                    why = f"same cause as {', '.join(others)}: fix that first"
+                elif others:
+                    why = f"only fails together with {', '.join(others)}: fix that first"
+                else:
+                    why = pitfalls.explain(tag)
             else:
                 why = pitfalls.explain(tag)
             lines.append(f"    {tag:<17} {len(items):>4}   {why}")
@@ -301,7 +317,7 @@ def render(report: Report) -> str:
         for tag, m in sorted(examples.items()):
             lines.append(f"    [{tag}] args={_short(m.args)}")
             lines.append(f"      python -> {_show(m.expected)}   rust -> {_show(m.got)}")
-    lines += ["", f"  verdict: {'PASS, safe to switch on' if report.passed else 'FAIL, keep the Python version'}"
+    lines += ["", f"  verdict: {'PASS, no difference found' if report.passed else 'FAIL, keep the Python version'}"
               f"   ({report.seconds:.1f}s)"]
     return "\n".join(lines)
 

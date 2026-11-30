@@ -43,6 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("candidate")
     c.add_argument("--cases", type=Path, help="recorded calls from `record` (JSONL); replayed before generating")
     c.add_argument("--examples", type=int, default=500, help="generated cases to try (default 500)")
+    c.add_argument("--seed", type=int, default=0,
+                   help="0 (default) gives the same cases every run; any other value explores different ones")
     c.add_argument("--json", type=Path, help="also write the report as JSON (counts, and per pitfall the simplest failing input)")
     c.add_argument("--no-lock", action="store_true",
                    help="don't record the verdict in .oxidize-safe/lock.json (swap() only uses a build whose hash passed there)")
@@ -51,7 +53,9 @@ def main(argv: list[str] | None = None) -> int:
     b = sub.add_parser("bench", help="time both versions on recorded inputs")
     b.add_argument("original")
     b.add_argument("candidate")
-    b.add_argument("--cases", type=Path, required=True, help="recorded calls to time (JSONL from `record`)")
+    b.add_argument("--cases", type=Path,
+                   help="recorded calls to time (JSONL from `record`). Without it, 1000 generated inputs are "
+                        "timed; they over-represent awkward cases, so prefer a real workload")
     b.add_argument("--repeat", type=int, default=3, help="runs per side; the best is reported (default 3)")
 
     args = p.parse_args(argv)
@@ -85,7 +89,10 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.cmd == "check":
-        report = run_check(args.original, args.candidate, args.cases, args.examples, shrink=not args.no_shrink)
+        if args.cases is not None and not args.cases.exists():
+            p.error(f"--cases {args.cases}: file not found (run `record` first, or drop --cases)")
+        report = run_check(args.original, args.candidate, args.cases, args.examples,
+                           seed=args.seed, shrink=not args.no_shrink)
         print(render(report))
         if args.json:
             args.json.write_text(json.dumps({
@@ -106,10 +113,20 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if report.passed else 1
 
     if args.cmd == "bench":
-        inputs = [tuple(c["args"]) for c in load_cases(args.cases)]
+        if args.cases is not None:
+            if not args.cases.exists():
+                p.error(f"--cases {args.cases}: file not found")
+            inputs = [tuple(c["args"]) for c in load_cases(args.cases)]
+            source = "recorded"
+        else:
+            from .strategies import sample_inputs
+            inputs = sample_inputs(resolve(args.original))
+            source = "generated"
         t = bench(resolve(args.original), resolve(args.candidate), inputs, args.repeat)
-        print(f"{t.calls} calls   python {t.python_s * 1000:.1f} ms   rust {t.rust_s * 1000:.1f} ms   "
+        print(f"{t.calls} {source} calls   python {t.python_s * 1000:.1f} ms   rust {t.rust_s * 1000:.1f} ms   "
               f"speed-up {t.speedup:.1f}x")
+        if source == "generated":
+            print("note: generated inputs are deliberately awkward; time a real workload before deciding")
         return 0
     return 2
 

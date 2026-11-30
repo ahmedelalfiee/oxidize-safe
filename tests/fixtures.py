@@ -102,3 +102,17 @@ def chunk_sums_i64(values: list[int], size: int) -> list[int]:
     if any(not -lim <= s < lim for s in out):
         raise OverflowError
     return out
+
+
+def initials(name: str, limit: int) -> str:
+    return "".join(p[0].upper() for p in name.split()[:limit])
+
+
+_RUST_UPPER = {"ƛ": "Ƛ", "ɤ": "Ɤ"}  # Unicode 16 mappings Rust has
+
+
+def initials_rust_like(name: str, limit: int) -> str:
+    """split_whitespace + to_uppercase: misses \\x1c-\\x1f, newer case tables."""
+    import re
+    parts = [p for p in re.split(r"[^\S\x1c-\x1f]+", name) if p]
+    return "".join(_RUST_UPPER.get(p[0], p[0].upper()) for p in parts[:limit])

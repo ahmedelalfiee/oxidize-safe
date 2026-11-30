@@ -142,6 +142,36 @@ def test_one_cause_is_not_blamed_on_other_pitfalls():
     assert "python ok / rust OverflowError" in text and "PanicException" not in text
 
 
+def test_rust_unicode_rules_are_caught_and_each_fails_alone():
+    report = run_check("fixtures:initials", "fixtures:initials_rust_like", None, examples=500)
+    assert not report.passed
+    assert {"py-whitespace", "unicode-tables"} <= report.alone
+    assert any(c in "\x1c\x1d\x1e\x1f" for c in report.minimal["py-whitespace"].args[0])
+
+
+def test_implied_tags_still_count_as_alone():
+    assert pitfalls.tags_for(("\u019b",)) == {"non-ascii", "unicode-tables"}
+    assert pitfalls.IMPLIES["unicode-tables"] == {"non-ascii"}
+
+
+def test_seed_changes_the_cases():
+    a = run_check("fixtures:ratio", "fixtures:ratio_correct", None, examples=100)
+    b = run_check("fixtures:ratio", "fixtures:ratio_correct", None, examples=100, seed=5)
+    assert a.passed and b.passed and a.tag_coverage != b.tag_coverage
+
+
+def test_bench_without_cases_uses_generated_inputs(capsys):
+    assert main(["--path", str(HERE), "bench", "fixtures:bucket", "fixtures:bucket", "--repeat", "1"]) == 0
+    out = capsys.readouterr().out
+    assert "generated calls" in out and "real workload" in out
+
+
+def test_missing_cases_file_is_a_clean_error(tmp_path):
+    with pytest.raises(SystemExit):
+        main(["--path", str(HERE), "check", "fixtures:ratio", "fixtures:ratio_correct",
+              "--cases", str(tmp_path / "nope.jsonl")])
+
+
 def test_json_report_has_examples_with_reasons(tmp_path):
     out = tmp_path / "r.json"
     main(["--path", str(HERE), "check", "fixtures:bucket", "fixtures:bucket_truncating",
