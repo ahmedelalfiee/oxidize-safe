@@ -244,9 +244,12 @@ def _polish(args: tuple, cond) -> tuple:
 
     for i, j in list(swaps(args)):
         current = args[i] if j is None else args[i][j]
-        for small in SMALL_INTS:
-            if abs(small) >= abs(current):
-                break
+        # Closer to zero is simpler; so is a small non-negative number in place of
+        # a negative one (it drops the negative-int pitfall).
+        candidates = [v for v in SMALL_INTS if abs(v) < abs(current)]
+        if current < 0:
+            candidates += [v for v in (0, 1, 2, 3) if v not in candidates]
+        for small in candidates:
             if j is None:
                 trial = args[:i] + (small,) + args[i + 1:]
             else:
