@@ -8,7 +8,7 @@ HERE = Path(__file__).parent
 sys.path.insert(0, str(HERE))
 
 from oxidize_safe import pitfalls, swap  # noqa: E402
-from oxidize_safe.check import outcome, run_check, same, write_lock  # noqa: E402
+from oxidize_safe.check import outcome, render, run_check, same, write_lock  # noqa: E402
 from oxidize_safe.cli import main  # noqa: E402
 from oxidize_safe.record import load_cases, record_run  # noqa: E402
 from oxidize_safe.strategies import for_function  # noqa: E402
@@ -128,12 +128,26 @@ def test_untagged_mismatch_gets_a_shrunk_example():
     assert m.tags == [] and "_" in m.args[0]
 
 
+def test_one_cause_is_not_blamed_on_other_pitfalls():
+    # A first port that only fails on i64 overflow. Inputs with zero or negative
+    # numbers fail only when a big int is also present: the report must say so,
+    # and an overflowing sum gets its own tag instead of "untagged".
+    report = run_check("fixtures:chunk_sums", "fixtures:chunk_sums_i64", None, examples=300)
+    assert not report.passed
+    assert "untagged" not in report.by_tag()
+    assert {"int-beyond-i64", "result-beyond-i64"} <= report.alone
+    assert "zero" not in report.alone and "negative-int" not in report.alone
+    text = render(report)
+    assert "only fails together with" in text
+    assert "python ok / rust OverflowError" in text and "PanicException" not in text
+
+
 def test_json_report_has_examples_with_reasons(tmp_path):
     out = tmp_path / "r.json"
     main(["--path", str(HERE), "check", "fixtures:bucket", "fixtures:bucket_truncating",
           "--examples", "200", "--json", str(out), "--no-lock"])
     ex = json.loads(out.read_text())["examples"]["negative-int"]
-    assert ex["why"] and ex["python"][0] == "'ok'"
+    assert ex["why"] and ex["fails_alone"] and ex["python"] == "2"
 
 
 # --- init --------------------------------------------------------------------

@@ -40,6 +40,18 @@ jobs:
           pip install .
           oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket --cases bucket_cases.jsonl --no-lock
           ! oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket_naive --cases bucket_cases.jsonl --no-lock
+      - name: non-ASCII report redirected to a file (legacy code page)
+        working-directory: examples/difflib_ratio
+        shell: bash
+        run: |
+          pip install .
+          ! oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases cases.jsonl --no-lock --examples 200 > report.txt
+          grep -q "verdict: FAIL" report.txt
+      - name: init on a function with str arguments
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP" && printf 'def f(s: str, n: int) -> str:\n    return s[:n]\n' > m.py
+          oxidize-safe --path . init m:f && test -f f-rs/src/lib.rs
 
   rust-demo:
     # Build both demos, then gate on them: the faithful port must pass,

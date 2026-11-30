@@ -87,3 +87,18 @@ def slug_no_underscore(title: str, max_len: int) -> str:
 
 def typed_pair(xs: list[str], k: int, f: float, flag: bool, b: bytes) -> tuple[int, str]:
     return len(xs), ""
+
+
+def chunk_sums(values: list[int], size: int) -> list[int]:
+    return [sum(values[i:i + size]) for i in range(0, len(values), size)]
+
+
+def chunk_sums_i64(values: list[int], size: int) -> list[int]:
+    """What a first Rust port does: i64 everywhere, OverflowError past it."""
+    lim = 2**63
+    if not -lim <= size < lim or any(not -lim <= v < lim for v in values):
+        raise OverflowError
+    out = chunk_sums(values, size)
+    if any(not -lim <= s < lim for s in out):
+        raise OverflowError
+    return out

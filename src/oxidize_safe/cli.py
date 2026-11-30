@@ -15,7 +15,7 @@ from pathlib import Path
 
 from . import __version__
 from .bench import bench
-from .check import render, run_check, write_lock
+from .check import _show, render, run_check, write_lock
 from .pitfalls import explain
 from .record import load_cases, record_run
 from .target import add_paths, resolve
@@ -41,19 +41,28 @@ def main(argv: list[str] | None = None) -> int:
     c = sub.add_parser("check", help="compare the port on recorded and generated cases")
     c.add_argument("original")
     c.add_argument("candidate")
-    c.add_argument("--cases", type=Path)
-    c.add_argument("--examples", type=int, default=500)
-    c.add_argument("--json", type=Path, help="also write the full report as JSON")
-    c.add_argument("--no-lock", action="store_true", help="don't update .oxidize-safe/lock.json")
+    c.add_argument("--cases", type=Path, help="recorded calls from `record` (JSONL); replayed before generating")
+    c.add_argument("--examples", type=int, default=500, help="generated cases to try (default 500)")
+    c.add_argument("--json", type=Path, help="also write the report as JSON (counts, and per pitfall the simplest failing input)")
+    c.add_argument("--no-lock", action="store_true",
+                   help="don't record the verdict in .oxidize-safe/lock.json (swap() only uses a build whose hash passed there)")
     c.add_argument("--no-shrink", action="store_true", help="skip shrinking failures to the simplest input")
 
     b = sub.add_parser("bench", help="time both versions on recorded inputs")
     b.add_argument("original")
     b.add_argument("candidate")
-    b.add_argument("--cases", type=Path, required=True)
-    b.add_argument("--repeat", type=int, default=3)
+    b.add_argument("--cases", type=Path, required=True, help="recorded calls to time (JSONL from `record`)")
+    b.add_argument("--repeat", type=int, default=3, help="runs per side; the best is reported (default 3)")
 
     args = p.parse_args(argv)
+    # Reports contain non-ASCII inputs ('ß', emoji). On Windows a redirected
+    # stdout uses the legacy code page and would crash printing them.
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(errors="backslashreplace")
+            except (ValueError, OSError):
+                pass
     add_paths(args.path)
 
     if args.cmd == "init":
@@ -64,8 +73,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"created {out}/ with a stub for {args.original}\n")
         print("next:")
         print(f"  1. write the port in {out}/src/lib.rs (the Python source and pitfalls are at the top)")
+        path = "".join(f" --path {p}" for p in (args.path or []))
         print(f"  2. (cd {out} && maturin develop --release)")
-        print(f"  3. oxidize-safe check {args.original} {candidate}")
+        print(f"  3. oxidize-safe{path} check {args.original} {candidate} --cases cases.jsonl")
+        print("     (drop --cases if you didn't record any; module name: " + candidate.split(":")[0] + ")")
         return 0
 
     if args.cmd == "record":
@@ -79,16 +90,17 @@ def main(argv: list[str] | None = None) -> int:
         if args.json:
             args.json.write_text(json.dumps({
                 "passed": report.passed,
-                "recorded": [report.recorded_total, report.recorded_failed],
-                "generated": [report.generated_total, report.generated_failed],
+                "recorded": {"total": report.recorded_total, "failed": report.recorded_failed},
+                "generated": {"total": report.generated_total, "failed": report.generated_failed},
                 "coverage": dict(report.tag_coverage),
                 "mismatches_by_tag": {t: len(ms) for t, ms in report.by_tag().items()},
                 "examples": {
-                    tag: {"args": repr(m.args), "python": list(map(repr, m.expected)),
-                          "candidate": list(map(repr, m.got)), "why": explain(tag)}
+                    tag: {"args": repr(m.args), "python": _show(m.expected), "candidate": _show(m.got),
+                          "fails_alone": tag in report.alone or not report.minimal,
+                          "tags": m.tags, "why": explain(tag)}
                     for tag, m in _examples(report).items()
                 },
-            }, indent=2))
+            }, indent=2), encoding="utf-8")
         if not args.no_lock:
             write_lock(report)
         return 0 if report.passed else 1

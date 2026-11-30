@@ -64,6 +64,32 @@ PITFALLS: dict[str, tuple[Callable[[Any], bool], str]] = {
 }
 
 
+# Tags that come from Python's *result* rather than the inputs.
+RESULT_PITFALLS = {
+    "result-beyond-i64": (
+        lambda v: isinstance(v, int) and not isinstance(v, bool) and not (-(2**63) <= v < 2**63),
+        "Python's result is past i64 even though the inputs fit: a sum, product or shift "
+        "overflowed in Rust. Accumulate in i128, or fall back to Python int arithmetic.",
+    ),
+}
+
+
+def result_tags(result) -> set[str]:
+    """Pitfall tags triggered by an ("ok", value) result."""
+    kind, value = result
+    if kind != "ok":
+        return set()
+    found = set()
+    for v in _walk(value):
+        for tag, (pred, _) in RESULT_PITFALLS.items():
+            try:
+                if pred(v):
+                    found.add(tag)
+            except Exception:
+                pass
+    return found
+
+
 def _walk(value: Any):
     yield value
     if isinstance(value, (list, tuple, set, frozenset)):
@@ -93,4 +119,6 @@ def tags_for(args: tuple, kwargs: dict | None = None) -> set[str]:
 def explain(tag: str) -> str:
     if tag == "untagged":
         return "No known pitfall in these inputs: the logic itself differs. Compare the code line by line."
+    if tag in RESULT_PITFALLS:
+        return RESULT_PITFALLS[tag][1]
     return PITFALLS[tag][1] if tag in PITFALLS else ""

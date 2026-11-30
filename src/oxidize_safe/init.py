@@ -109,8 +109,11 @@ def scaffold(target: str, out_dir: Path, crate: str | None = None) -> tuple[Path
     if notes:
         lines += ["//", "// Pitfalls for these types:"] + [f"//   {n}" for n in notes]
 
+    int_note = ("// int arguments are i64 here. If callers can pass ints past i64, take\n"
+                "// &Bound<'_, PyAny> and handle the overflow case (see the pitfalls above).\n"
+                if "int" in used else "")
     body = f'''
-#[pyfunction]
+{int_note}#[pyfunction]
 pub fn {name}({args}) -> PyResult<{ret}> {{
     let _ = ({", ".join(params)}{"," if len(params) == 1 else ""});
     Err(PyNotImplementedError::new_err("port not written yet"))
@@ -161,5 +164,5 @@ module-name = "{crate}"
         if path.exists():
             raise FileExistsError(f"{path} already exists; not overwriting")
     for rel, text in files.items():
-        (out_dir / rel).write_text(text)
+        (out_dir / rel).write_text(text, encoding="utf-8")
     return out_dir, f"{crate}:{name}"

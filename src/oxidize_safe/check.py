@@ -102,7 +102,9 @@ class Report:
     tag_coverage: Counter = field(default_factory=Counter)
     mismatches: list[Mismatch] = field(default_factory=list)
     exception_type_diffs: int = 0
+    exception_pairs: Counter = field(default_factory=Counter)  # (python, candidate) -> n
     minimal: dict = field(default_factory=dict)  # tag -> Mismatch, shrunk by Hypothesis
+    alone: set = field(default_factory=set)  # tags that fail with no other pitfall present
     seconds: float = 0.0
 
     @property
@@ -132,6 +134,9 @@ def run_check(original_target: str, candidate_target: str, cases_path: Path | No
         if exp[0] == got[0] == "raise" and exp[1] != got[1]:
             report.exception_type_diffs += 1
         if not same(exp, got):
+            if "raise" in (exp[0], got[0]):
+                report.exception_pairs[(_kind(exp), _kind(got))] += 1
+            tags = sorted(set(tags) | pitfalls.result_tags(exp))
             report.mismatches.append(Mismatch(source, args, exp, got, tags))
             return False
         return True
@@ -173,11 +178,14 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
     def failing(args):
         return not same(outcome(original, args), outcome(candidate, args))
 
+    def all_tags(args):
+        return pitfalls.tags_for(args) | pitfalls.result_tags(outcome(original, args))
+
     out = {}
     for tag in report.by_tag():
         for want_only in ((True,) if tag == "untagged" else (True, False)):
             def cond(args, tag=tag, want_only=want_only):
-                tags = pitfalls.tags_for(args)
+                tags = all_tags(args)
                 if tag == "untagged":
                     ok = not tags
                 else:
@@ -193,8 +201,11 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
                 # Shrinking only improves the report. Some Hypothesis releases
                 # crash in their own shrink passes; keep the unshrunk example.
                 break
+            args = _polish(args, cond)
             out[tag] = Mismatch("shrunk", args, outcome(original, args), outcome(candidate, args),
-                                sorted(pitfalls.tags_for(args)))
+                                sorted(all_tags(args)))
+            if want_only:
+                report.alone.add(tag)
             break
     return out
 
@@ -204,6 +215,44 @@ def smallest_examples(report: Report, per_tag: int = 1) -> dict[str, list[Mismat
     for tag, items in report.by_tag().items():
         out[tag] = sorted(items, key=lambda m: len(repr(m.args)))[:per_tag]
     return out
+
+
+SMALL_INTS = (0, 1, -1, 2, -2)
+
+
+def _polish(args: tuple, cond) -> tuple:
+    """Hypothesis sometimes stops at a local minimum like (2**63 - 5, 2**63).
+    Greedily try small integers in each position (top level and one list deep)
+    and keep any swap that still fails for the same reason."""
+    def swaps(args):
+        for i, a in enumerate(args):
+            if isinstance(a, int) and not isinstance(a, bool):
+                yield i, None
+            elif isinstance(a, list):
+                for j, x in enumerate(a):
+                    if isinstance(x, int) and not isinstance(x, bool):
+                        yield i, j
+
+    for i, j in list(swaps(args)):
+        current = args[i] if j is None else args[i][j]
+        for small in SMALL_INTS:
+            if abs(small) >= abs(current):
+                break
+            if j is None:
+                trial = args[:i] + (small,) + args[i + 1:]
+            else:
+                trial = args[:i] + (args[i][:j] + [small] + args[i][j + 1:],) + args[i + 1:]
+            try:
+                if cond(trial):
+                    args = trial
+                    break
+            except Exception:
+                pass
+    return args
+
+
+def _kind(result) -> str:
+    return result[1] if result[0] == "raise" else "ok"
 
 
 def _show(result) -> str:
@@ -226,14 +275,25 @@ def render(report: Report) -> str:
     if report.tag_coverage:
         cov = ", ".join(f"{t} {n}" for t, n in sorted(report.tag_coverage.items()))
         lines.append(f"  pitfalls covered {cov}")
-    if report.exception_type_diffs:
-        lines.append(f"  note: {report.exception_type_diffs} mismatches raised a different exception type "
-                     "(PanicException means the Rust code panicked)")
+    if report.exception_pairs:
+        pairs = ", ".join(f"python {p} / rust {c} x{n}"
+                          for (p, c), n in report.exception_pairs.most_common(3))
+        lines.append(f"  exceptions differ: {pairs}")
+        if any(c == "PanicException" for _, c in report.exception_pairs):
+            lines.append("  (PanicException means the Rust code panicked: never panic, raise the Python exception)")
     if report.mismatches:
         lines += ["", "  mismatches by pitfall:"]
         groups = report.by_tag()
-        for tag, items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-            lines.append(f"    {tag:<16} {len(items):>4}   {pitfalls.explain(tag)}")
+        shrunk = bool(report.minimal)
+        def order(kv):
+            return (shrunk and kv[0] not in report.alone, -len(kv[1]))
+        for tag, items in sorted(groups.items(), key=order):
+            if shrunk and tag not in report.alone and tag in report.minimal:
+                others = [t for t in report.minimal[tag].tags if t != tag]
+                why = f"only fails together with {', '.join(others)}: fix that first"
+            else:
+                why = pitfalls.explain(tag)
+            lines.append(f"    {tag:<17} {len(items):>4}   {why}")
         examples = {t: ms[0] for t, ms in smallest_examples(report).items()}
         examples.update(report.minimal)
         label = "simplest failing input per pitfall (shrunk)" if report.minimal else "smallest failing example per pitfall"
@@ -257,7 +317,7 @@ def file_hash(target: str) -> str:
 def write_lock(report: Report, path: Path = LOCK_PATH) -> None:
     """Record the verdict for this exact build of the candidate."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    lock = json.loads(path.read_text()) if path.exists() else {}
+    lock = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
     lock[report.candidate] = {
         "original": report.original,
         "passed": report.passed,
@@ -265,4 +325,4 @@ def write_lock(report: Report, path: Path = LOCK_PATH) -> None:
         "recorded": [report.recorded_total, report.recorded_failed],
         "generated": [report.generated_total, report.generated_failed],
     }
-    path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n")
+    path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n", encoding="utf-8")

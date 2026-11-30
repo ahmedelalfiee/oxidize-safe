@@ -23,7 +23,7 @@ def swap(original, candidate_target: str, lock_path: Path | str = LOCK_PATH):
     lock_path = Path(lock_path)
     reason = None
     try:
-        entry = json.loads(lock_path.read_text()).get(candidate_target)
+        entry = json.loads(lock_path.read_text(encoding="utf-8")).get(candidate_target)
         if entry is None:
             reason = "it has never been checked"
         elif not entry["passed"]:

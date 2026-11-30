@@ -114,7 +114,8 @@ $ oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket_naive 
 
   recorded cases    5000/5000  match
   generated cases    125/500   match
-  note: 41 mismatches raised a different exception type (PanicException means the Rust code panicked)
+  exceptions differ: python ok / rust OverflowError x299, python ZeroDivisionError / rust PanicException x24, ...
+  (PanicException means the Rust code panicked: never panic, raise the Python exception)
 
   simplest failing input per pitfall (shrunk):
     [int-beyond-i64] args=(1, 9223372036854775808)
@@ -207,8 +208,10 @@ working code.
 5. For each pitfall, Hypothesis shrinks the failure to the simplest input that
    still fails, preferring one that triggers only that pitfall, so each example
    shows one cause. `--no-shrink` skips this.
-6. Mismatches whose inputs trigger no known pitfall are reported as `untagged`
-   (the logic itself differs) and shrunk the same way.
+6. If a pitfall only fails when another one is also present (zero *and* a huge
+   int, say), the report says "only fails together with ...: fix that first", so
+   one cause isn't blamed on three tags. Mismatches with no known pitfall are
+   reported as `untagged` (the logic itself differs) and shrunk the same way.
 7. Generation is deterministic, so the same port always gets the same report.
 
 ## Pitfalls it targets today
@@ -224,6 +227,7 @@ working code.
 | `zero` | Division by zero raises in Python and panics in Rust |
 | `half-float` | Python `round()` rounds halves to even; `f64::round` rounds away from zero |
 | `float-beyond-i64` | `as i64` silently saturates; Python returns the exact integer |
+| `result-beyond-i64` | Inputs fit, but Python's result doesn't: a sum or product overflowed in Rust |
 | `float-special` | NaN, infinities and -0.0 |
 
 ## Quick start
