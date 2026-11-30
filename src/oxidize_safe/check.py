@@ -1,0 +1,186 @@
+"""Compare a Rust port against the original Python function.
+
+Two passes:
+1. Recorded cases: what the function saw in a real run.
+2. Generated cases: Hypothesis inputs aimed at known Python/Rust pitfalls.
+
+A port passes only if both agree on every case. Mismatches are grouped by
+pitfall tag, so the report says *why* the port is wrong, not just that it is.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import time
+from collections import Counter, defaultdict
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from hypothesis import HealthCheck, given, settings
+
+from . import pitfalls, strategies
+from .record import load_cases
+from .target import resolve, split_target
+
+LOCK_PATH = Path(".oxidize-safe/lock.json")
+
+
+def outcome(func, args):
+    try:
+        return ("ok", func(*args))
+    except Exception as exc:  # noqa: BLE001 - we compare whatever happened
+        return ("raise", type(exc).__name__)
+
+
+def same(a, b) -> bool:
+    """Strict equality: same kind of outcome, same type, same value (NaN == NaN)."""
+    if a[0] != b[0]:
+        return False
+    if a[0] == "raise":
+        return True  # both raised; exception *types* are reported separately
+    x, y = a[1], b[1]
+    if type(x) is not type(y):
+        return False
+    if isinstance(x, float):
+        return (math.isnan(x) and math.isnan(y)) or (x == y and math.copysign(1, x) == math.copysign(1, y))
+    if isinstance(x, (list, tuple)):
+        return len(x) == len(y) and all(same(("ok", p), ("ok", q)) for p, q in zip(x, y))
+    return x == y
+
+
+@dataclass
+class Mismatch:
+    source: str  # "recorded" or "generated"
+    args: tuple
+    expected: tuple
+    got: tuple
+    tags: list[str]
+
+
+@dataclass
+class Report:
+    original: str
+    candidate: str
+    recorded_total: int = 0
+    recorded_failed: int = 0
+    generated_total: int = 0
+    generated_failed: int = 0
+    tag_coverage: Counter = field(default_factory=Counter)
+    mismatches: list[Mismatch] = field(default_factory=list)
+    exception_type_diffs: int = 0
+    seconds: float = 0.0
+
+    @property
+    def passed(self) -> bool:
+        return self.recorded_failed == 0 and self.generated_failed == 0
+
+    def by_tag(self) -> dict[str, list[Mismatch]]:
+        groups: dict[str, list[Mismatch]] = defaultdict(list)
+        for m in self.mismatches:
+            for tag in m.tags or ["untagged"]:
+                groups[tag].append(m)
+        return dict(groups)
+
+
+def run_check(original_target: str, candidate_target: str, cases_path: Path | None,
+              examples: int = 500, seed: int = 0) -> Report:
+    original = resolve(original_target)
+    candidate = resolve(candidate_target)
+    report = Report(original_target, candidate_target)
+    started = time.perf_counter()
+
+    def compare(args, source):
+        exp, got = outcome(original, args), outcome(candidate, args)
+        tags = sorted(pitfalls.tags_for(args))
+        if source == "generated":
+            report.tag_coverage.update(tags or ["plain"])
+        if exp[0] == got[0] == "raise" and exp[1] != got[1]:
+            report.exception_type_diffs += 1
+        if not same(exp, got):
+            report.mismatches.append(Mismatch(source, args, exp, got, tags))
+            return False
+        return True
+
+    # 1. Recorded cases
+    if cases_path is not None:
+        for case in load_cases(cases_path):
+            report.recorded_total += 1
+            if not compare(tuple(case["args"]), "recorded"):
+                report.recorded_failed += 1
+
+    # 2. Generated cases (deterministic with derandomize so reports are reproducible)
+    strategy = strategies.for_function(original)
+
+    @settings(max_examples=examples, database=None, derandomize=True, deadline=None,
+              suppress_health_check=list(HealthCheck))
+    @given(strategy)
+    def generated(args):
+        report.generated_total += 1
+        if not compare(args, "generated"):
+            report.generated_failed += 1
+
+    generated()
+    report.seconds = time.perf_counter() - started
+    return report
+
+
+def smallest_examples(report: Report, per_tag: int = 1) -> dict[str, list[Mismatch]]:
+    out = {}
+    for tag, items in report.by_tag().items():
+        out[tag] = sorted(items, key=lambda m: len(repr(m.args)))[:per_tag]
+    return out
+
+
+def _short(value, width=70) -> str:
+    text = repr(value)
+    return text if len(text) <= width else text[: width - 15] + f"... ({len(text)} chars)"
+
+
+def render(report: Report) -> str:
+    lines = [
+        f"oxidize-safe check: {report.candidate}  vs  {report.original}",
+        "",
+        f"  recorded cases   {report.recorded_total - report.recorded_failed:>5}/{report.recorded_total:<5} match",
+        f"  generated cases  {report.generated_total - report.generated_failed:>5}/{report.generated_total:<5} match",
+    ]
+    if report.tag_coverage:
+        cov = ", ".join(f"{t} {n}" for t, n in sorted(report.tag_coverage.items()))
+        lines.append(f"  pitfalls covered {cov}")
+    if report.exception_type_diffs:
+        lines.append(f"  note: {report.exception_type_diffs} cases raised different exception types")
+    if report.mismatches:
+        lines += ["", "  mismatches by pitfall:"]
+        groups = report.by_tag()
+        for tag, items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            lines.append(f"    {tag:<16} {len(items):>4}   {pitfalls.explain(tag)}")
+        lines += ["", "  smallest failing example per pitfall:"]
+        for tag, (m,) in sorted(smallest_examples(report).items()):
+            lines.append(f"    [{tag}] args={_short(m.args)}")
+            lines.append(f"      python -> {_short(m.expected[1])}   rust -> {_short(m.got[1])}")
+    lines += ["", f"  verdict: {'PASS, safe to switch on' if report.passed else 'FAIL, keep the Python version'}"
+              f"   ({report.seconds:.1f}s)"]
+    return "\n".join(lines)
+
+
+def file_hash(target: str) -> str:
+    module_name, _ = split_target(target)
+    import importlib
+
+    path = Path(importlib.import_module(module_name).__file__)
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def write_lock(report: Report, path: Path = LOCK_PATH) -> None:
+    """Record the verdict for this exact build of the candidate."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = json.loads(path.read_text()) if path.exists() else {}
+    lock[report.candidate] = {
+        "original": report.original,
+        "passed": report.passed,
+        "sha256": file_hash(report.candidate),
+        "recorded": [report.recorded_total, report.recorded_failed],
+        "generated": [report.generated_total, report.generated_failed],
+    }
+    path.write_text(json.dumps(lock, indent=2, sort_keys=True) + "\n")

@@ -1,0 +1,151 @@
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).parent
+sys.path.insert(0, str(HERE))
+
+from oxidize_safe import pitfalls, swap  # noqa: E402
+from oxidize_safe.check import outcome, run_check, same, write_lock  # noqa: E402
+from oxidize_safe.cli import main  # noqa: E402
+from oxidize_safe.record import load_cases, record_run  # noqa: E402
+from oxidize_safe.strategies import for_function  # noqa: E402
+
+import fixtures  # noqa: E402
+
+
+# --- pitfall tagging ---------------------------------------------------------
+
+def test_tags_find_nested_pitfalls():
+    tags = pitfalls.tags_for(("café", [2**70], float("nan"), "", "x" * 200))
+    assert {"non-ascii", "int-beyond-i64", "float-special", "empty", "long-sequence"} <= tags
+
+
+def test_plain_ascii_has_no_tags():
+    assert pitfalls.tags_for(("hello", 3, 1.5)) == set()
+
+
+def test_bool_is_not_treated_as_big_int():
+    assert "int-beyond-i64" not in pitfalls.tags_for((True,))
+
+
+# --- equality ----------------------------------------------------------------
+
+def test_same_is_strict_about_types_and_nan():
+    assert same(("ok", float("nan")), ("ok", float("nan")))
+    assert not same(("ok", 1), ("ok", 1.0))
+    assert not same(("ok", 0.0), ("ok", -0.0))
+    assert same(("raise", "ValueError"), ("raise", "OverflowError"))
+    assert not same(("ok", 1), ("raise", "ValueError"))
+
+
+def test_outcome_captures_exceptions():
+    assert outcome(lambda: 1 / 0, ()) == ("raise", "ZeroDivisionError")
+
+
+# --- strategies --------------------------------------------------------------
+
+def test_untyped_functions_get_a_clear_error():
+    with pytest.raises(TypeError, match="needs type hints"):
+        for_function(fixtures.untyped)
+
+
+# --- check: catches each class of bug, passes the correct port ----------------
+
+def test_correct_port_passes():
+    report = run_check("fixtures:ratio", "fixtures:ratio_correct", None, examples=200)
+    assert report.passed and report.generated_total == 200
+
+
+def test_byte_port_fails_on_non_ascii():
+    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", None, examples=200)
+    assert not report.passed
+    assert "non-ascii" in report.by_tag()
+
+
+def test_missing_heuristic_fails_only_on_long_inputs():
+    report = run_check("fixtures:ratio", "fixtures:ratio_no_autojunk", None, examples=300)
+    assert not report.passed
+    assert all("long-sequence" in m.tags for m in report.mismatches)
+
+
+def test_i64_overflow_is_caught():
+    report = run_check("fixtures:add", "fixtures:add_i64", None, examples=200)
+    assert not report.passed
+    assert "int-beyond-i64" in report.by_tag()
+
+
+def test_recorded_cases_alone_miss_the_bug(tmp_path):
+    """The point of the tool: real traffic passes, generated edge cases don't."""
+    cases = tmp_path / "cases.jsonl"
+    cases.write_text("\n".join(json.dumps({"args": [a, b], "result": fixtures.ratio(a, b)})
+                               for a, b in [("instal", "install"), ("comit", "commit"), ("", "")]))
+    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", cases, examples=200)
+    assert report.recorded_failed == 0 and report.recorded_total == 3
+    assert report.generated_failed > 0
+
+
+# --- record ------------------------------------------------------------------
+
+def test_record_captures_distinct_calls(tmp_path):
+    script = tmp_path / "run.py"
+    script.write_text("import fixtures\nfor w in ['a', 'b', 'a']:\n    fixtures.ratio(w, 'abc')\n")
+    out = tmp_path / "cases.jsonl"
+    n = record_run("fixtures:ratio", str(script), out)
+    cases = load_cases(out)
+    assert n == 2 and [c["args"][0] for c in cases] == ["a", "b"]
+    assert fixtures.ratio.__name__ == "ratio"  # original restored
+
+
+# --- swap --------------------------------------------------------------------
+
+def test_swap_falls_back_without_lock(tmp_path):
+    with pytest.warns(UserWarning, match="no lock file"):
+        f = swap(fixtures.ratio, "fixtures:ratio_correct", tmp_path / "lock.json")
+    assert f is fixtures.ratio
+
+
+def test_swap_uses_port_only_after_passing_check(tmp_path):
+    lock = tmp_path / "lock.json"
+    write_lock(run_check("fixtures:ratio", "fixtures:ratio_correct", None, examples=50), lock)
+    assert swap(fixtures.ratio, "fixtures:ratio_correct", lock) is fixtures.ratio_correct
+
+
+def test_swap_refuses_failed_port(tmp_path):
+    lock = tmp_path / "lock.json"
+    write_lock(run_check("fixtures:ratio", "fixtures:ratio_bytes", None, examples=100), lock)
+    with pytest.warns(UserWarning, match="last check failed"):
+        assert swap(fixtures.ratio, "fixtures:ratio_bytes", lock) is fixtures.ratio
+
+
+def test_swap_refuses_changed_build(tmp_path):
+    lock = tmp_path / "lock.json"
+    write_lock(run_check("fixtures:ratio", "fixtures:ratio_correct", None, examples=50), lock)
+    data = json.loads(lock.read_text())
+    data["fixtures:ratio_correct"]["sha256"] = "0" * 64
+    lock.write_text(json.dumps(data))
+    with pytest.warns(UserWarning, match="changed since"):
+        assert swap(fixtures.ratio, "fixtures:ratio_correct", lock) is fixtures.ratio
+
+
+# --- CLI ---------------------------------------------------------------------
+
+def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
+    monkeypatch.chdir(tmp_path)
+    assert main(["--path", str(HERE), "check", "fixtures:ratio", "fixtures:ratio_correct", "--examples", "50"]) == 0
+    assert main(["--path", str(HERE), "check", "fixtures:ratio", "fixtures:ratio_bytes", "--examples", "100"]) == 1
+    assert "FAIL" in capsys.readouterr().out
+    assert (tmp_path / ".oxidize-safe" / "lock.json").exists()
+
+
+# --- the real Rust demo (skipped if it isn't built) ------------------------------
+
+def test_rust_demo_if_built():
+    demo = HERE.parent / "examples" / "difflib_ratio"
+    sys.path.insert(0, str(demo))
+    pytest.importorskip("difflib_rs")
+    assert run_check("original:ratio", "difflib_rs:ratio", None, examples=300).passed
+    naive = run_check("original:ratio", "difflib_rs:ratio_naive", None, examples=300)
+    assert {"non-ascii", "long-sequence"} <= set(naive.by_tag())

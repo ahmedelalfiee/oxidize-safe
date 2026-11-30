@@ -1,0 +1,167 @@
+# oxidize-safe
+
+**Move a slow Python function to Rust, and prove it still behaves the same, including on the inputs your real traffic never sends.**
+
+Coding agents can now port a Python function to Rust in minutes. The usual way to
+check the port is to record what the original does in a real run and replay it.
+That catches a lot, but it only proves the cases you happened to record. Python
+and Rust quietly disagree in places real traffic rarely goes: non-ASCII text,
+emoji, integers past 2⁶³, NaN, empty inputs, library heuristics that switch on
+at a size threshold.
+
+`oxidize-safe` checks a port against the original on **recorded cases and
+generated edge cases aimed at exactly those differences**, tells you *which*
+difference broke it, and only lets your app use the Rust version once it passes.
+You keep your Python app. Only the hot function moves.
+
+## The demo: a port that passes every recorded case and is still wrong
+
+The target is `difflib.SequenceMatcher(None, a, b).ratio()`: pure Python, used
+for fuzzy matching everywhere, slow on long text. `examples/difflib_ratio` has
+two Rust ports, built with [PyO3](https://pyo3.rs):
+
+* `ratio_naive`: the port you typically get first. Clean, fast, and works on bytes.
+* `ratio`: the faithful port. Works on Unicode code points and implements difflib's
+  "autojunk" heuristic.
+
+First, record real traffic from a CLI "did you mean?" suggester:
+
+```
+$ oxidize-safe --path . record original:ratio --run workload.py --out cases.jsonl
+recorded 1798 distinct calls to original:ratio -> cases.jsonl
+```
+
+Then check the naive port:
+
+```
+$ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases cases.jsonl
+
+  recorded cases    1798/1798  match
+  generated cases    454/500   match
+
+  mismatches by pitfall:
+    non-ascii          46   Python strings are code points; Rust &str is UTF-8 bytes.
+    long-sequence      41   Library heuristics often switch on at a size threshold
+                            (difflib's autojunk starts at 200).
+    astral-char         3   Characters outside the BMP are 4 UTF-8 bytes and 1 Python char.
+
+  smallest failing example per pitfall:
+    [non-ascii] args=('Tüjt', 'ylß')
+      python -> 0.0   rust -> 0.2222222222222222
+    [long-sequence] args=('d', 'ce éécabe eceaccé édbeddaédbéédé... (250 chars)
+      python -> 0.0   rust -> 0.007220216606498195
+
+  verdict: FAIL, keep the Python version
+```
+
+**Every one of the 1,798 recorded cases matched.** A replay-only check would have
+shipped this port. The generated cases found two real bugs, and the report names both:
+
+1. **Bytes vs characters.** `'ü'` is one Python character but two UTF-8 bytes, so
+   the byte-based port matches half of it and reports similarity where Python
+   finds none.
+2. **A heuristic that only exists past 200 items.** For sequences of 200+, difflib
+   treats very common elements as junk. Your recordings were all short commands,
+   so they never triggered it.
+
+The faithful port:
+
+```
+$ oxidize-safe --path . check original:ratio difflib_rs:ratio --cases cases.jsonl --examples 1000
+
+  recorded cases    1798/1798  match
+  generated cases   1000/1000  match
+  pitfalls covered astral-char 72, empty 415, long-sequence 407, non-ascii 548, plain 219
+
+  verdict: PASS, safe to switch on
+```
+
+And it's worth it:
+
+| Workload | Python | Rust | Speed-up |
+|---|---|---|---|
+| 1,798 recorded "did you mean" calls | 9.7 ms | 1.3 ms | 7.7x |
+| Two 500-char paragraphs | 0.4 ms | 0.05 ms | 7x |
+| Two 2,000-char paragraphs | 1.0 ms | 0.11 ms | 9x |
+| Two 8,000-char paragraphs | 3.9 ms | 0.27 ms | 15x |
+
+Same result in every case. Measured on one Linux machine, best of 3; rerun with
+`oxidize-safe bench` and `python examples/difflib_ratio/bench_long.py`.
+
+## Using the Rust version safely
+
+```python
+from oxidize_safe import swap
+from mylib.fuzzy import ratio as _ratio
+
+ratio = swap(_ratio, "difflib_rs:ratio")
+```
+
+`swap` returns the Rust function only if `oxidize-safe check` passed **for this
+exact build** (the compiled module's SHA-256 is stored in `.oxidize-safe/lock.json`).
+If the check failed, was never run, or the module was rebuilt since, you get the
+original Python function back with a warning. A bad build can't silently replace
+working code.
+
+## How it works
+
+1. **`record`** runs your script with the function wrapped and saves each distinct
+   call's arguments and result as JSONL.
+2. **`check`** compares the port with the original on:
+   * every recorded case, and
+   * Hypothesis-generated cases built from the function's type hints, biased
+     towards known Python/Rust differences: accented and CJK text, emoji, combining
+     characters, 200–600-character strings over small alphabets, integers just
+     past i64/u64, NaN/±inf/-0.0, and empty values.
+3. Comparison is strict: same type, same value, NaN equals NaN, `0.0` is not `-0.0`,
+   and "both raised" counts as a match (different exception types are reported).
+4. Every mismatch is tagged with the pitfalls its inputs trigger, so the report
+   says *why*, with the smallest failing example for each.
+5. Generation is deterministic, so the same port always gets the same report.
+
+## Pitfalls it targets today
+
+| Tag | What goes wrong |
+|---|---|
+| `non-ascii` | Python strings are code points, Rust `&str` is UTF-8 bytes |
+| `astral-char` | Emoji and rare CJK: 1 Python char, 4 bytes, 2 UTF-16 units |
+| `long-sequence` | Size-triggered behaviour in libraries (200+ items) |
+| `empty` | Empty strings and lists hit edge branches |
+| `int-beyond-i64` | Python ints never overflow; Rust integers wrap, panic or fail to convert |
+| `float-special` | NaN, infinities and -0.0 |
+
+## Quick start
+
+```bash
+pip install -e '.[dev]'
+
+# build the demo port (needs a Rust toolchain)
+cd examples/difflib_ratio
+maturin develop --release
+
+oxidize-safe --path . check original:ratio difflib_rs:ratio --cases cases.jsonl
+```
+
+The test suite runs without Rust (it uses pure-Python stand-ins that reproduce
+each bug class) and also exercises the real Rust demo when it's built:
+
+```bash
+pytest -q
+```
+
+## Scope and limits
+
+* **One function at a time**, with positional arguments typed as `str`, `int`,
+  `float`, `bool`, `bytes`, `list[...]`, `tuple[...]` or `Optional[...]`.
+  Methods, classes, side effects and async code are out of scope for now.
+* Recording stores calls whose arguments and results are JSON-serialisable.
+* Passing means "no difference found on these inputs", not a proof. The generated
+  cases make the search much wider than recordings alone; they don't make it complete.
+* This is not a whole-app migration tool. If you want to move an entire service to
+  Rust, a record-and-replay tool like [rust-anything](https://github.com/erkamyaman/rust-anything)
+  is built for that. oxidize-safe is for the common case where you're staying in
+  Python and moving the hot path, and you want stronger evidence before you switch.
+
+## License
+
+MIT
