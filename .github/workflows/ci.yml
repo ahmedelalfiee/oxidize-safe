@@ -6,10 +6,15 @@ on:
 
 jobs:
   tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false
       matrix:
+        os: [ubuntu-latest]
         python: ["3.10", "3.13"]
+        include:
+          - { os: windows-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-python@v6
@@ -17,6 +22,24 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: pip install -e '.[dev]'
       - run: pytest -q
+
+  rust-demo-windows:
+    # The panic quieting uses OS file descriptors; make sure that works on Windows.
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: dtolnay/rust-toolchain@stable
+      - run: pip install -e '.[dev]'
+      - name: build and check the numeric ports
+        working-directory: examples/numeric
+        shell: bash
+        run: |
+          pip install .
+          oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket --cases bucket_cases.jsonl --no-lock
+          ! oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket_naive --cases bucket_cases.jsonl --no-lock
 
   rust-demo:
     # Build both demos, then gate on them: the faithful port must pass,
