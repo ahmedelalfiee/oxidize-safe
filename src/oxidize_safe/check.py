@@ -175,12 +175,13 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
 
     out = {}
     for tag in report.by_tag():
-        if tag == "untagged":
-            continue
-        for want_only in (True, False):
+        for want_only in ((True,) if tag == "untagged" else (True, False)):
             def cond(args, tag=tag, want_only=want_only):
                 tags = pitfalls.tags_for(args)
-                ok = tags == {tag} if want_only else tag in tags
+                if tag == "untagged":
+                    ok = not tags
+                else:
+                    ok = tags == {tag} if want_only else tag in tags
                 return ok and failing(args)
             try:
                 args = find(strategy, cond, settings=settings(
@@ -233,7 +234,7 @@ def render(report: Report) -> str:
         groups = report.by_tag()
         for tag, items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
             lines.append(f"    {tag:<16} {len(items):>4}   {pitfalls.explain(tag)}")
-        examples = {t: ms[0] for t, ms in smallest_examples(report).items() if t != "untagged"}
+        examples = {t: ms[0] for t, ms in smallest_examples(report).items()}
         examples.update(report.minimal)
         label = "simplest failing input per pitfall (shrunk)" if report.minimal else "smallest failing example per pitfall"
         lines += ["", f"  {label}:"]

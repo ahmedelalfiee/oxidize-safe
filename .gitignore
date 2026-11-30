@@ -6,3 +6,5 @@ __pycache__/
 target/
 *.so
 .oxidize-safe/
+dist/
+build/

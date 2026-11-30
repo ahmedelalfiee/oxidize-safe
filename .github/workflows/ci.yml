@@ -51,4 +51,9 @@ jobs:
           ! $os --path . check original:time_bucket numeric_rs:time_bucket_naive --cases bucket_cases.jsonl --no-lock
           ! $os --path . check original:time_bucket numeric_rs:time_bucket_euclid --cases bucket_cases.jsonl --no-lock
           ! $os --path . check original:round_score numeric_rs:round_score_naive --cases round_cases.jsonl --no-lock
+      - name: slugify port from the agent loop passes
+        working-directory: examples/slugify
+        run: |
+          (cd slugify-rs && ../../../.venv/bin/maturin develop --release)
+          ../../.venv/bin/oxidize-safe --path . check original:slugify slugify_rs:slugify --examples 2000 --no-lock
       - run: .venv/bin/pytest -q

@@ -39,7 +39,8 @@ PITFALLS: dict[str, tuple[Callable[[Any], bool], str]] = {
     "negative-int": (
         lambda v: isinstance(v, int) and not isinstance(v, bool) and v < 0,
         "Python // and % round toward negative infinity; Rust / and % truncate toward "
-        "zero (-7 // 2 is -4 in Python, -7 / 2 is -3 in Rust).",
+        "zero (-7 // 2 is -4 in Python, -7 / 2 is -3 in Rust). Negative indexes and "
+        "slice bounds count from the end in Python (s[:-2]).",
     ),
     "zero": (
         lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v == 0,
@@ -90,4 +91,6 @@ def tags_for(args: tuple, kwargs: dict | None = None) -> set[str]:
 
 
 def explain(tag: str) -> str:
+    if tag == "untagged":
+        return "No known pitfall in these inputs: the logic itself differs. Compare the code line by line."
     return PITFALLS[tag][1] if tag in PITFALLS else ""

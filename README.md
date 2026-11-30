@@ -136,6 +136,41 @@ $ oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket_naive 
 This demo is about correctness, not speed: on functions this small the cost of
 crossing from Python to Rust dominates (about 1.3x). Port hot loops, not one-liners.
 
+## Let an agent do the loop
+
+`skills/oxidize-port/SKILL.md` is a Claude Code skill that closes the loop: the
+agent scaffolds the crate, writes the port, runs `check`, reads the mismatches
+by pitfall, fixes one cause at a time and repeats until it passes. The check is
+the judge, and the skill forbids the shortcuts (editing cases, lowering
+`--examples`, catching panics and calling Python instead).
+
+Install it for your user or for one project:
+
+```bash
+cp -r skills/oxidize-port ~/.claude/skills/        # or .claude/skills/ in your repo
+```
+
+Then ask Claude Code to "port `mod:func` to Rust". Here is the run that produced
+`examples/slugify`, porting this:
+
+```python
+def slugify(title: str, max_len: int) -> str:
+    words = re.findall(r"\w+", title.lower())
+    return "-".join(words)[:max_len]
+```
+
+| Round | Port | Check | What the report pointed at |
+|---|---|---|---|
+| 1 | split on `!is_alphanumeric()`, `max_len: usize`, byte slice | 231/500 | `('', -1)` raises OverflowError; `('00ß', 3)` panics mid-character |
+| 2 | Python slice semantics on chars, big ints clamp | 498/500 | `('_', 1)`: untagged, so the logic differs. `\w` includes `_` |
+| 3 | treat `_` as a word character | 2000/2000 | PASS, 3.8x faster |
+
+Scaffold a port yourself with:
+
+```bash
+oxidize-safe --path . init mod:func     # ./func-rs/ with a stub, the Python source and its pitfalls
+```
+
 ## Using the Rust version safely
 
 ```python
@@ -170,7 +205,9 @@ working code.
 5. For each pitfall, Hypothesis shrinks the failure to the simplest input that
    still fails, preferring one that triggers only that pitfall, so each example
    shows one cause. `--no-shrink` skips this.
-6. Generation is deterministic, so the same port always gets the same report.
+6. Mismatches whose inputs trigger no known pitfall are reported as `untagged`
+   (the logic itself differs) and shrunk the same way.
+7. Generation is deterministic, so the same port always gets the same report.
 
 ## Pitfalls it targets today
 

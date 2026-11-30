@@ -1,5 +1,6 @@
 """oxidize-safe command line.
 
+  oxidize-safe init   ORIGINAL [--out DIR]
   oxidize-safe record ORIGINAL --run script.py --out cases.jsonl
   oxidize-safe check  ORIGINAL CANDIDATE [--cases cases.jsonl] [--examples 500]
   oxidize-safe bench  ORIGINAL CANDIDATE --cases cases.jsonl
@@ -15,6 +16,7 @@ from pathlib import Path
 from . import __version__
 from .bench import bench
 from .check import render, run_check, write_lock
+from .pitfalls import explain
 from .record import load_cases, record_run
 from .target import add_paths, resolve
 
@@ -24,6 +26,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--version", action="version", version=__version__)
     p.add_argument("--path", action="append", help="extra import path (repeatable)")
     sub = p.add_subparsers(dest="cmd", required=True)
+
+    i = sub.add_parser("init", help="scaffold a PyO3 crate with a stub for the function")
+    i.add_argument("original", help="module:function")
+    i.add_argument("--out", type=Path, help="crate directory (default: ./<function>-rs)")
+    i.add_argument("--crate", help="Rust crate / Python module name (default: <function>_rs)")
 
     r = sub.add_parser("record", help="record real calls to the original function")
     r.add_argument("original", help="module:function")
@@ -49,6 +56,18 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     add_paths(args.path)
 
+    if args.cmd == "init":
+        from .init import scaffold
+        from .target import split_target
+        name = split_target(args.original)[1]
+        out, candidate = scaffold(args.original, args.out or Path((args.crate or name + '_rs').replace('_', '-')), args.crate)
+        print(f"created {out}/ with a stub for {args.original}\n")
+        print("next:")
+        print(f"  1. write the port in {out}/src/lib.rs (the Python source and pitfalls are at the top)")
+        print(f"  2. (cd {out} && maturin develop --release)")
+        print(f"  3. oxidize-safe check {args.original} {candidate}")
+        return 0
+
     if args.cmd == "record":
         n = record_run(args.original, args.run, args.out, args.script_args)
         print(f"recorded {n} distinct calls to {args.original} -> {args.out}")
@@ -64,6 +83,11 @@ def main(argv: list[str] | None = None) -> int:
                 "generated": [report.generated_total, report.generated_failed],
                 "coverage": dict(report.tag_coverage),
                 "mismatches_by_tag": {t: len(ms) for t, ms in report.by_tag().items()},
+                "examples": {
+                    tag: {"args": repr(m.args), "python": list(map(repr, m.expected)),
+                          "candidate": list(map(repr, m.got)), "why": explain(tag)}
+                    for tag, m in _examples(report).items()
+                },
             }, indent=2))
         if not args.no_lock:
             write_lock(report)
@@ -76,6 +100,13 @@ def main(argv: list[str] | None = None) -> int:
               f"speed-up {t.speedup:.1f}x")
         return 0
     return 2
+
+
+def _examples(report):
+    from .check import smallest_examples
+    out = {t: ms[0] for t, ms in smallest_examples(report).items()}
+    out.update(report.minimal)
+    return out
 
 
 if __name__ == "__main__":

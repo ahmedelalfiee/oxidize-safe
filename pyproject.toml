@@ -1,16 +1,30 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "oxidize-safe"
-version = "0.2.0"
+version = "0.3.0"
 description = "Move a slow Python function to Rust, and prove it still behaves the same, including on the edge cases a recorded run never hits."
 readme = "README.md"
 requires-python = ">=3.10"
-license = { text = "MIT" }
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{ name = "Ahmed Elalfy" }]
+keywords = ["rust", "pyo3", "hypothesis", "property-based-testing", "differential-testing", "performance"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Developers",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Rust",
+  "Topic :: Software Development :: Testing",
+  "Framework :: Hypothesis",
+]
 dependencies = ["hypothesis>=6.100"]
+
+[project.urls]
+Homepage = "https://github.com/ahmedelalfiee/oxidize-safe"
+Issues = "https://github.com/ahmedelalfiee/oxidize-safe/issues"
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "maturin>=1.5,<2"]

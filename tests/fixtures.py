@@ -72,3 +72,18 @@ def round_half_away(score: float) -> int:
     if math.isnan(score) or math.isinf(score):
         return round(score)  # keep the error behaviour; isolate the halves bug
     return int(math.floor(abs(score) + 0.5)) * (1 if score >= 0 else -1)
+
+
+def slug(title: str, max_len: int) -> str:
+    import re
+    return "-".join(re.findall(r"\w+", title.lower()))[:max_len]
+
+
+def slug_no_underscore(title: str, max_len: int) -> str:
+    """Treats only letters and digits as word characters; Python's \\w also has _."""
+    import re
+    return "-".join(re.findall(r"[^\W_]+", title.lower()))[:max_len]
+
+
+def typed_pair(xs: list[str], k: int, f: float, flag: bool, b: bytes) -> tuple[int, str]:
+    return len(xs), ""

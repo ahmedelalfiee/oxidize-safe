@@ -121,6 +121,42 @@ def test_new_pitfall_tags():
     assert "float-beyond-i64" in pitfalls.tags_for((1e19,))
 
 
+def test_untagged_mismatch_gets_a_shrunk_example():
+    report = run_check("fixtures:slug", "fixtures:slug_no_underscore", None, examples=300)
+    assert not report.passed
+    m = report.minimal["untagged"]
+    assert m.tags == [] and "_" in m.args[0]
+
+
+def test_json_report_has_examples_with_reasons(tmp_path):
+    out = tmp_path / "r.json"
+    main(["--path", str(HERE), "check", "fixtures:bucket", "fixtures:bucket_truncating",
+          "--examples", "200", "--json", str(out), "--no-lock"])
+    ex = json.loads(out.read_text())["examples"]["negative-int"]
+    assert ex["why"] and ex["python"][0] == "'ok'"
+
+
+# --- init --------------------------------------------------------------------
+
+def test_init_scaffolds_a_crate(tmp_path, capsys, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert main(["--path", str(HERE), "init", "fixtures:typed_pair"]) == 0
+    crate = tmp_path / "typed-pair-rs"  # dash, so the folder can't shadow the module
+    lib = (crate / "src" / "lib.rs").read_text()
+    assert "pub fn typed_pair(xs: Vec<String>, k: i64, f: f64, flag: bool, b: &[u8]) -> PyResult<(i64, String)>" in lib
+    assert "fn typed_pair_rs(" in lib and "def typed_pair" in lib
+    assert "round_ties_even" in lib  # float pitfalls are listed
+    assert 'module-name = "typed_pair_rs"' in (crate / "pyproject.toml").read_text()
+    assert "typed_pair_rs:typed_pair" in capsys.readouterr().out
+    with pytest.raises(FileExistsError):
+        main(["--path", str(HERE), "init", "fixtures:typed_pair"])
+
+
+def test_init_needs_type_hints(tmp_path):
+    with pytest.raises(TypeError, match="needs type hints"):
+        main(["--path", str(HERE), "init", "fixtures:untyped", "--out", str(tmp_path / "x")])
+
+
 # --- record ------------------------------------------------------------------
 
 def test_record_captures_distinct_calls(tmp_path):

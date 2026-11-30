@@ -1,0 +1,12 @@
+[package]
+name = "slugify-rs"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+name = "slugify_rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = "0.30"
