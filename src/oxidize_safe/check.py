@@ -188,6 +188,10 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
                     suppress_health_check=list(HealthCheck)))
             except NoSuchExample:
                 continue
+            except Exception:
+                # Shrinking only improves the report. Some Hypothesis releases
+                # crash in their own shrink passes; keep the unshrunk example.
+                break
             out[tag] = Mismatch("shrunk", args, outcome(original, args), outcome(candidate, args),
                                 sorted(pitfalls.tags_for(args)))
             break
@@ -229,7 +233,8 @@ def render(report: Report) -> str:
         groups = report.by_tag()
         for tag, items in sorted(groups.items(), key=lambda kv: -len(kv[1])):
             lines.append(f"    {tag:<16} {len(items):>4}   {pitfalls.explain(tag)}")
-        examples = report.minimal or {t: ms[0] for t, ms in smallest_examples(report).items()}
+        examples = {t: ms[0] for t, ms in smallest_examples(report).items() if t != "untagged"}
+        examples.update(report.minimal)
         label = "simplest failing input per pitfall (shrunk)" if report.minimal else "smallest failing example per pitfall"
         lines += ["", f"  {label}:"]
         for tag, m in sorted(examples.items()):
