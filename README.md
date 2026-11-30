@@ -16,7 +16,7 @@ generated edge cases aimed at exactly those differences**, tells you *which*
 difference broke it, and only lets your app use the Rust version once it passes.
 You keep your Python app. Only the hot function moves.
 
-![oxidize-safe catching a Rust port that passes every recorded case](docs/demo.gif)
+![oxidize-safe catching a Rust port that passes every recorded case](https://raw.githubusercontent.com/ahmedelalfiee/oxidize-safe/main/docs/demo.gif)
 
 ## The demo: a port that passes every recorded case and is still wrong
 
@@ -77,7 +77,7 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio --cases cases.json
 
   recorded cases    1798/1798  match
   generated cases   1000/1000  match
-  pitfalls covered astral-char 72, empty 415, long-sequence 407, non-ascii 548, plain 219
+  pitfalls covered astral-char 72, empty 416, long-sequence 408, non-ascii 549, plain 218
 
   verdict: PASS, safe to switch on
 ```
