@@ -15,7 +15,14 @@ from hypothesis import strategies as st
 
 from .pitfalls import PY_ONLY_WHITESPACE, UNICODE_TABLE_DIFFS
 
-ASCII = st.text(alphabet=st.characters(min_codepoint=32, max_codepoint=126), max_size=40)
+# Punctuation that word-splitting and slugging code treats specially (Python's
+# \w includes _, Rust's is_alphanumeric doesn't). Plain random ASCII rarely
+# produces it, so it gets its own branch.
+WORD_EDGES = "_-.'/ "
+ASCII = st.text(
+    alphabet=st.one_of(st.characters(min_codepoint=32, max_codepoint=126), st.sampled_from(WORD_EDGES)),
+    max_size=40,
+)
 UNICODE = st.text(
     alphabet=st.one_of(
         st.sampled_from("éèüñçßøå"),  # accented Latin
@@ -25,6 +32,7 @@ UNICODE = st.text(
         st.sampled_from(PY_ONLY_WHITESPACE + " \t\n"),  # whitespace only Python splits on
         st.sampled_from(UNICODE_TABLE_DIFFS),  # where Rust's and Python's Unicode tables disagree
         st.characters(min_codepoint=32, max_codepoint=126),
+        st.sampled_from(WORD_EDGES),
     ),
     max_size=40,
 )

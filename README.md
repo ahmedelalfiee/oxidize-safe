@@ -41,11 +41,11 @@ Then check the naive port:
 $ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases cases.jsonl
 
   recorded cases    1798/1798  match
-  generated cases    435/500   match
+  generated cases    436/500   match
 
   mismatches by pitfall:
-    non-ascii           65   Python strings are code points; Rust &str is UTF-8 bytes.
-    long-sequence       56   Library heuristics often switch on at a size threshold
+    non-ascii           64   Python strings are code points; Rust &str is UTF-8 bytes.
+    long-sequence       55   Library heuristics often switch on at a size threshold
                              (difflib's autojunk starts at 200).
     unicode-tables      13   same cause as non-ascii: fix that first
     py-whitespace        7   not the cause: its example still fails without these characters
@@ -56,7 +56,6 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio_naive --cases case
       python -> 0.6666666666666666   rust -> 0.4
     [long-sequence] args=('0a', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa... (210 chars)
       python -> 0.0   rust -> 0.009900990099009901
-    ...
 
   verdict: FAIL, keep the Python version
 ```
@@ -78,22 +77,23 @@ $ oxidize-safe --path . check original:ratio difflib_rs:ratio --cases cases.json
 
   recorded cases    1798/1798  match
   generated cases   1000/1000  match
-  pitfalls covered astral-char 48, empty 388, long-sequence 476, non-ascii 612, plain 174, py-whitespace 60, unicode-tables 193
+  pitfalls covered astral-char 53, empty 390, long-sequence 470, non-ascii 594, plain 178, py-whitespace 54, unicode-tables 190
 
   verdict: PASS, no difference found
 ```
 
 And it's worth it:
 
-| Workload | Python | Rust | Speed-up |
+| Workload | Python | Rust | Speed-up (range over repeated runs) |
 |---|---|---|---|
-| 1,798 recorded "did you mean" calls | 9.7 ms | 1.3 ms | 7.7x |
-| Two 500-char paragraphs | 0.4 ms | 0.05 ms | 7x |
-| Two 2,000-char paragraphs | 1.0 ms | 0.11 ms | 9x |
-| Two 8,000-char paragraphs | 3.9 ms | 0.27 ms | 15x |
+| 1,798 recorded "did you mean" calls | ~11 ms | ~1.5 ms | 6–9x |
+| Two 500-char paragraphs | 0.2 ms | 0.03 ms | 6–7x |
+| Two 2,000-char paragraphs | 0.7 ms | 0.08 ms | 8–10x |
+| Two 8,000-char paragraphs | 2.8 ms | 0.2–0.3 ms | 8–15x |
 
-Same result in every case. Measured on one Linux machine, best of 3; rerun with
-`oxidize-safe bench` and `python examples/difflib_ratio/bench_long.py`.
+Same result in every case. Measured on a shared Linux machine, so the numbers
+move between runs; rerun with `oxidize-safe bench` and
+`python examples/difflib_ratio/bench_long.py` on yours.
 
 ## Second demo: integer division and rounding
 
@@ -138,7 +138,7 @@ $ oxidize-safe --path . check original:time_bucket numeric_rs:time_bucket_naive 
 | `round_score` | `round_ties_even`, Python's errors, Python fallback past `i64` | PASS |
 
 This demo is about correctness, not speed: on functions this small the cost of
-crossing from Python to Rust dominates (about 1.3x). Port hot loops, not one-liners.
+crossing from Python to Rust dominates (about 1.2–1.4x). Port hot loops, not one-liners.
 
 ## Let an agent do the loop
 
@@ -175,7 +175,7 @@ Round 3 passed, but a later blind test showed the port was still wrong: Rust's
 characters (the vowel signs in "हिन्दी" are letters to Rust and not to Python),
 because the two use different definitions and Unicode versions. The generator
 now includes those characters, round 3 fails, and round 4 is the fix. The final
-port is 7.1x faster than Python on ASCII titles and 2.4x on mixed scripts.
+port is about 7x faster than Python on ASCII titles and 2.3x on mixed scripts.
 
 Scaffold a port yourself with:
 
@@ -193,7 +193,8 @@ ratio = swap(_ratio, "difflib_rs:ratio")
 ```
 
 `swap` returns the Rust function only if `oxidize-safe check` passed **for this
-exact build** (the compiled module's SHA-256 is stored in `.oxidize-safe/lock.json`).
+exact build** (a SHA-256 of the installed module, compiled library included, is
+stored in `.oxidize-safe/lock.json`).
 If the check failed, was never run, or the module was rebuilt since, you get the
 original Python function back with a warning. A bad build can't silently replace
 working code.
@@ -207,7 +208,8 @@ working code.
    * Hypothesis-generated cases built from the function's type hints, biased
      towards known Python/Rust differences: accented and CJK text, emoji, combining
      characters, whitespace only Python splits on, characters where the two
-     languages' Unicode tables disagree, 200–600-character strings over small alphabets, integers just
+     languages' Unicode tables disagree, word-boundary punctuation (`_ - . ' /`),
+     200–600-character strings over small alphabets, integers just
      past i64/u64, NaN/±inf/-0.0, and empty values.
 3. Comparison is strict: same type, same value, NaN equals NaN, `0.0` is not `-0.0`,
    and both sides must raise the *same* exception type. A Rust panic arrives as
@@ -217,15 +219,17 @@ working code.
    says *why*.
 5. For each pitfall, Hypothesis shrinks the failure to the simplest input that
    still fails, preferring one that triggers only that pitfall, so each example
-   shows one cause. `--no-shrink` skips this.
+   shows one cause. Shrinking has a time budget (20 seconds per pitfall, 60 in all); past it, the
+   report keeps the unshrunk example. `--no-shrink` skips it.
 6. If a pitfall only fails when another one is also present (zero *and* a huge
    int, say), the report says "only fails together with ...: fix that first", so
    one cause isn't blamed on three tags. A Unicode or whitespace tag whose
-   example still fails with those characters removed is marked "not the cause". Mismatches with no known pitfall are
-   reported as `untagged` (the logic itself differs) and shrunk the same way.
+   example still fails with those characters removed is marked "not the cause".
+   Mismatches with no known pitfall are reported as `untagged` (the logic itself
+   differs) and shrunk the same way. Shrunk examples are shown for causes only.
 7. Generation is deterministic, so the same port always gets the same report
    with the same Hypothesis version. (A newer Hypothesis can shift the exact
-   counts; the outputs in this README came from Hypothesis 6.170.26.)
+   counts; the outputs in this README came from Hypothesis 6.170.27.)
 
 ## Pitfalls it targets today
 
@@ -250,7 +254,7 @@ working code.
 ```bash
 pip install oxidize-safe
 
-# or, to run the demos and tests from a clone:
+# or, to run the demos and tests from a clone (inside a virtualenv; maturin needs one):
 pip install -e '.[dev]'
 
 # build the demo port (needs a Rust toolchain)

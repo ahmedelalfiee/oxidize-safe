@@ -62,7 +62,7 @@ def test_correct_port_passes():
 
 
 def test_byte_port_fails_on_non_ascii():
-    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", None, examples=200)
+    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", None, examples=500)
     assert not report.passed
     assert "non-ascii" in report.by_tag()
 
@@ -84,7 +84,7 @@ def test_recorded_cases_alone_miss_the_bug(tmp_path):
     cases = tmp_path / "cases.jsonl"
     cases.write_text("\n".join(json.dumps({"args": [a, b], "result": fixtures.ratio(a, b)})
                                for a, b in [("instal", "install"), ("comit", "commit"), ("", "")]))
-    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", cases, examples=200)
+    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", cases, examples=500)
     assert report.recorded_failed == 0 and report.recorded_total == 3
     assert report.generated_failed > 0
 
@@ -110,7 +110,7 @@ def test_round_half_to_even_is_caught():
 
 
 def test_shrinking_can_be_turned_off():
-    report = run_check("fixtures:ratio", "fixtures:ratio_bytes", None, examples=100, shrink=False)
+    report = run_check("fixtures:bucket", "fixtures:bucket_truncating", None, examples=100, shrink=False)
     assert not report.passed and report.minimal == {}
 
 
@@ -123,7 +123,7 @@ def test_new_pitfall_tags():
 
 
 def test_untagged_mismatch_gets_a_shrunk_example():
-    report = run_check("fixtures:slug", "fixtures:slug_no_underscore", None, examples=300)
+    report = run_check("fixtures:slug", "fixtures:slug_no_underscore", None, examples=1000)
     assert not report.passed
     m = report.minimal["untagged"]
     assert m.tags == [] and "_" in m.args[0]
@@ -251,9 +251,9 @@ def test_swap_uses_port_only_after_passing_check(tmp_path):
 
 def test_swap_refuses_failed_port(tmp_path):
     lock = tmp_path / "lock.json"
-    write_lock(run_check("fixtures:ratio", "fixtures:ratio_bytes", None, examples=100), lock)
+    write_lock(run_check("fixtures:bucket", "fixtures:bucket_truncating", None, examples=100), lock)
     with pytest.warns(UserWarning, match="last check failed"):
-        assert swap(fixtures.ratio, "fixtures:ratio_bytes", lock) is fixtures.ratio
+        assert swap(fixtures.bucket, "fixtures:bucket_truncating", lock) is fixtures.bucket
 
 
 def test_swap_refuses_changed_build(tmp_path):
@@ -271,7 +271,7 @@ def test_swap_refuses_changed_build(tmp_path):
 def test_cli_exit_codes(tmp_path, monkeypatch, capsys):
     monkeypatch.chdir(tmp_path)
     assert main(["--path", str(HERE), "check", "fixtures:ratio", "fixtures:ratio_correct", "--examples", "50"]) == 0
-    assert main(["--path", str(HERE), "check", "fixtures:ratio", "fixtures:ratio_bytes", "--examples", "100"]) == 1
+    assert main(["--path", str(HERE), "check", "fixtures:bucket", "fixtures:bucket_truncating", "--examples", "100"]) == 1
     assert "FAIL" in capsys.readouterr().out
     assert (tmp_path / ".oxidize-safe" / "lock.json").exists()
 

@@ -13,6 +13,7 @@ jobs:
         os: [ubuntu-latest]
         python: ["3.10", "3.13"]
         include:
+          - { os: ubuntu-latest, python: "3.12", hypothesis: "6.168.5" }  # oldest supported
           - { os: windows-latest, python: "3.13" }
           - { os: macos-latest, python: "3.13" }
     steps:
@@ -21,6 +22,8 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: pip install -e '.[dev]'
+      - if: ${{ matrix.hypothesis }}
+        run: pip install "hypothesis==${{ matrix.hypothesis }}"
       - run: pytest -q
 
   rust-demo-windows:

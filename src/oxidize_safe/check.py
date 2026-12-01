@@ -172,12 +172,23 @@ def run_check(original_target: str, candidate_target: str, cases_path: Path | No
     return report
 
 
-def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
+class _OutOfTime(Exception):
+    pass
+
+
+def shrink_by_tag(original, candidate, strategy, report: Report,
+                  per_tag: float = 20.0, total: float = 60.0) -> dict:
     """For each pitfall that caused a mismatch, ask Hypothesis for the simplest
     input that still fails. Prefer inputs that trigger *only* that pitfall, so
-    each example shows one cause instead of three tangled together."""
+    each example shows one cause instead of three tangled together.
+
+    Shrinking only improves the report, so it runs on a time budget: a slow
+    function, or an older Hypothesis, keeps the unshrunk example instead of
+    stalling the check."""
     from hypothesis import find
     from hypothesis.errors import NoSuchExample
+
+    end_all = time.perf_counter() + total
 
     def failing(args):
         return not same(outcome(original, args), outcome(candidate, args))
@@ -187,8 +198,13 @@ def shrink_by_tag(original, candidate, strategy, report: Report) -> dict:
 
     out = {}
     for tag in report.by_tag():
+        end_tag = min(time.perf_counter() + per_tag, end_all)
+        if time.perf_counter() >= end_all:
+            break
         for want_only in ((True,) if tag == "untagged" else (True, False)):
-            def cond(args, tag=tag, want_only=want_only):
+            def cond(args, tag=tag, want_only=want_only, end_tag=end_tag):
+                if time.perf_counter() > end_tag:
+                    raise _OutOfTime
                 tags = all_tags(args)
                 if tag == "untagged":
                     ok = not tags
@@ -330,9 +346,14 @@ def render(report: Report) -> str:
         examples.update(report.minimal)
         for t in report.not_cause:
             examples.pop(t, None)
+        causes = {t: m for t, m in examples.items() if t in report.alone}
+        if report.minimal and causes:
+            # Tags marked "same cause" or "fix that first" above add nothing here.
+            examples = causes
         label = "simplest failing input per pitfall (shrunk)" if report.minimal else "smallest failing example per pitfall"
         lines += ["", f"  {label}:"]
-        for tag, m in sorted(examples.items()):
+        counts = {t: len(ms) for t, ms in report.by_tag().items()}
+        for tag, m in sorted(examples.items(), key=lambda kv: (-counts.get(kv[0], 0), kv[0])):
             lines.append(f"    [{tag}] args={_short(m.args)}")
             lines.append(f"      python -> {_show(m.expected)}   rust -> {_show(m.got)}")
     lines += ["", f"  verdict: {'PASS, no difference found' if report.passed else 'FAIL, keep the Python version'}"
